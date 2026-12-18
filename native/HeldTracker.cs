@@ -3,6 +3,61 @@ using System.Linq;
 
 namespace Tide
 {
+    // UI thread only. A press disambiguates lookalike candidates in one
+    // confirmed offer. It is never itself a pick or a reason to open a check.
+    internal sealed class OfferPress
+    {
+        private string[] cards;
+        private int slot=-1;
+        private long pressedAt, closedAt;
+        private bool ready;
+
+        internal void Clear()
+        {
+            cards=null;slot=-1;ready=false;pressedAt=closedAt=0;
+        }
+
+        internal bool Watch(string[] visible,int misses,long now)
+        {
+            if(misses!=0 || HeldTracker.Fading(cards,visible)){
+                if(closedAt==0)closedAt=now;
+                if(slot<0 || closedAt-pressedAt>1500)Clear();
+                return false;
+            }
+            if(visible==null || visible.Length<3 || visible.Length>4 ||
+               visible.Any(String.IsNullOrEmpty) || visible.Distinct().Count()!=visible.Length){
+                Clear();return false;
+            }
+            if(closedAt!=0 || cards==null || !cards.SequenceEqual(visible)){
+                Clear();cards=(string[])visible.Clone();
+            }
+            return true;
+        }
+
+        internal void Sample(bool down,int x,int y,int width,int height,long now)
+        {
+            if(cards==null || closedAt!=0)return;
+            if(!down){ready=true;return;}
+            if(!ready)return;
+            ready=false;slot=-1;
+            // Only the interior of a card, well above reroll and hide buttons.
+            if(y<height*.20 || y>height*.695)return;
+            for(int i=0;i<cards.Length;i++){
+                double cx=width*.5+(i-(cards.Length-1)*.5)*height*.342;
+                if(Math.Abs(x-cx)>height*.138)continue;
+                slot=i;pressedAt=now;
+                return;
+            }
+        }
+
+        internal string For(string[] candidates,long now)
+        {
+            if(slot<0 || closedAt==0 || now-closedAt>8500 || candidates==null ||
+               !cards.SequenceEqual(candidates))return null;
+            return cards[slot];
+        }
+    }
+
     // "visible" has already passed the card reader's two-frame stability check.
     // Closing the offer arms a short check of the HUD. It never proves a pick.
     internal sealed class HeldTracker

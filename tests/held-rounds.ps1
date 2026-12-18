@@ -10,7 +10,7 @@ $options = @('/nologo','/platform:x64','/optimize+','/codepage:65001',"/out:$exe
 foreach ($name in @('Foundation','Globalization','Graphics','Media','Storage')) {
     $options += "/reference:$env:WINDIR\System32\WinMetadata\Windows.$name.winmd"
 }
-foreach ($name in @('CardReader','OfferIconReader','HeldIconReader','HeldTooltipReader')) {
+foreach ($name in @('CardReader','OfferIconReader','TitleTemplates','HeldIconReader','HeldTooltipReader')) {
     $options += Join-Path $root "native\$name.cs"
 }
 & $compiler @options (Join-Path $PSScriptRoot 'held-rounds.cs')

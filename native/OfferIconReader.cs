@@ -60,7 +60,10 @@ namespace Tide
                         Marshal.Copy(IntPtr.Add(bits.Scan0,y*bits.Stride),line,0,line.Length);
                         int sum=0;
                         for(int i=0,p=y*stride+1;i<line.Length;i+=4,p++){
-                            sum+=alpha?line[i+3]:(line[i]+2*line[i+1]+line[i+2])/4;
+                            // A coloured glyph may have an opaque dark halo.
+                            // Compare its visible light, not its alpha silhouette.
+                            int light=(line[i]+2*line[i+1]+line[i+2])/4;
+                            sum+=alpha ? (light*line[i+3]+127)/255 : light;
                             pixels[p+stride]=pixels[p]+sum;
                         }
                     }
@@ -106,7 +109,7 @@ namespace Tide
             return 1-distance*.5f;
         }
 
-        private bool Accept(Bitmap strip,Size size,int center,string title,bool approximate,string rival)
+        private bool Accept(Bitmap strip,Size size,int center,string title,bool approximate,string rival,bool template)
         {
             int h=size.Height, half=(int)Math.Ceiling(h*.074);
             if(center<half || center+half>strip.Width)return !approximate;
@@ -144,11 +147,15 @@ namespace Tide
             // icon and a clear lead over the other spelling, even on a tie.
             if(approximate && rival!=null)
                 return other>=0 && expected>=.82f && expected>=best-.001f && expected-other>=.075f;
+            // A full rendered heading can distinguish cards with the same
+            // artwork. Allow only a near-tie from icon resampling.
+            if(template)return expected>=.90f && expected>=best-.01f;
             if(approximate)return id==title && best>=.90f && best-second>=.03f;
             return id==title || best<.92f || best-second<.025f || best-expected<.10f;
         }
 
-        internal string[] Verify(Bitmap strip,Size size,string[] titles,int approximate,Dictionary<string,string> rivals=null)
+        internal string[] Verify(Bitmap strip,Size size,string[] titles,int approximate,Dictionary<string,string> rivals=null,
+                                 int templates=0)
         {
             var slots=(string[])titles.Clone();
             int left=CardReader.IconBand(size).Left;
@@ -157,7 +164,7 @@ namespace Tide
                 if(String.IsNullOrEmpty(slots[i]))continue;
                 string rival=null;
                 if(rivals!=null)rivals.TryGetValue(slots[i],out rival);
-                if(!Accept(strip,size,anchors[i].X-left,slots[i],(approximate&(1<<i))!=0,rival))slots[i]="";
+                if(!Accept(strip,size,anchors[i].X-left,slots[i],(approximate&(1<<i))!=0,rival,(templates&(1<<i))!=0))slots[i]="";
             }
             return slots;
         }

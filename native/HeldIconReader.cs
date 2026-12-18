@@ -17,7 +17,7 @@ namespace Tide
 
         private sealed class Icon
         {
-            internal byte[] Alpha;
+            internal byte[] Ink;
             internal float[] Feature;
             internal bool Unique = true;
             internal bool BrightStrokes;
@@ -41,7 +41,7 @@ namespace Tide
                 {
                     if (!entry.Key.StartsWith("augments/", StringComparison.Ordinal)) continue;
                     int x = entry.Value % 24 * 52 + 1, y = entry.Value / 24 * 52 + 1;
-                    var icon = new Icon { Alpha = new byte[Source * Source] };
+                    var icon = new Icon { Ink = new byte[Source * Source] };
                     var bits = image.LockBits(new Rectangle(x, y, Source, Source), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
                     try
                     {
@@ -51,16 +51,20 @@ namespace Tide
                             {
                                 int offset = row * bits.Stride + col * 4;
                                 byte alpha = Marshal.ReadByte(bits.Scan0, offset + 3);
-                                icon.Alpha[row * Source + col] = alpha;
-                                if (alpha <= 150) continue;
-                                sum += Marshal.ReadByte(bits.Scan0, offset) + 2 * Marshal.ReadByte(bits.Scan0, offset + 1)
+                                // Predict the visible contrast against a dark HUD.
+                                // A translucent white line and an opaque dark line
+                                // do not have the same brightness, even at equal alpha.
+                                int light = Marshal.ReadByte(bits.Scan0, offset) + 2 * Marshal.ReadByte(bits.Scan0, offset + 1)
                                     + Marshal.ReadByte(bits.Scan0, offset + 2);
+                                icon.Ink[row * Source + col] = (byte)((Math.Max(0,light-128)*alpha+446)/892);
+                                if (alpha <= 150) continue;
+                                sum += light;
                                 ++count;
                             }
                         icon.BrightStrokes = count > 0 && sum >= 4 * 155 * count;
                     }
                     finally { image.UnlockBits(bits); }
-                    icon.Feature = Normalized(Resize(icon.Alpha, Grid));
+                    icon.Feature = Normalized(Resize(icon.Ink, Grid));
                     if (icon.Feature == null) continue;
                     // Some different IDs share the glyph, others differ only in
                     // very faint edge decorations. Never guess between them.
@@ -79,7 +83,7 @@ namespace Tide
             }
         }
 
-        // Area average the atlas opacity, retaining thin strokes in small icons.
+        // Area average the atlas contrast, retaining thin strokes in small icons.
         private static byte[] Resize(byte[] src, int size)
         {
             var result = new byte[size * size];
@@ -216,8 +220,9 @@ namespace Tide
             if (!icon.Unique && (!fixedSlot || score<.98)) return false;
             foreach (Icon other in icon.Similar)
             {
-                byte[] tile = Resize(other.Alpha, size);
-                if (SlotScore(img,offset,width,size,tile,clipped,30) > score - .023) return false;
+                byte[] tile = Resize(other.Ink, size);
+                double margin=fixedSlot && score>=.99 ? .014 : .023;
+                if (SlotScore(img,offset,width,size,tile,clipped,icon.BrightStrokes ? 30 : 18) > score - margin) return false;
             }
             return true;
         }
@@ -228,7 +233,7 @@ namespace Tide
         {
             if (crop == null || gameSize.Height < 600 || gameSize.Height > 8640 ||
                 crop.Size != Area(gameSize).Size) return null;
-            int scale = (gameSize.Height + 1199) / 1200;
+            int scale = (gameSize.Height + 1599) / 1600;
             int width = crop.Width / scale, height = crop.Height / scale;
             if (width < 30 || width > 3200) return null;
             byte[] image = Gray(crop, scale, width, height);
@@ -294,9 +299,9 @@ namespace Tide
         // The champion portrait overlaps the lower right edge of slot 3.
         // Compare exactly the same visible pixels in the HUD and the atlas.
         private static double SlotScore(byte[] frame, int start, int width, int side,
-                                        byte[] tile, bool clipped, int minimum)
+                                        byte[] tile, bool clipped, int minimum, byte[] background=null)
         {
-            int n=0;
+            int n=0,masked=0;
             double a=0,b=0,aa=0,bb=0,ab=0;
             for(int y=0;y<side;++y,start+=width)
             {
@@ -304,6 +309,13 @@ namespace Tide
                 if(clipped && y==side-1)break;
                 for(int x=0;x<limit;++x)
                 {
+                    // A stationary bright HUD detail can show through the
+                    // transparent area of a glyph. Require most of the cell
+                    // to remain usable, and still verify new strokes below.
+                    if(background!=null && background[start+x]>=105){
+                        if(++masked*8>side*side)return 0;
+                        continue;
+                    }
                     int u=frame[start+x],v=tile[y*side+x];
                     a+=u; b+=v; aa+=u*u; bb+=v*v; ab+=u*v; ++n;
                 }
@@ -327,7 +339,15 @@ namespace Tide
                 int y=first.Y+(int)Math.Round(46*(slot/3)*unit)-side/2;
                 if(x<0 || y<0 || x+side>width || y+side>height)continue;
                 int origin=y*width+x;
-                for(int row=0;row<side;++row)Array.Copy(before,origin+row*width,tile,row*side,side);
+                bool unchanged=true;
+                for(int row=0;row<side;++row){
+                    int start=origin+row*width;
+                    Array.Copy(before,start,tile,row*side,side);
+                    if(!unchanged)continue;
+                    for(int col=0;col<side;++col)
+                        if(before[start+col]!=after[start+col]){unchanged=false;break;}
+                }
+                if(unchanged){stable|=1<<slot;continue;}
                 if(SlotScore(after,origin,width,side,tile,slot==2,18)>=.90)stable|=1<<slot;
             }
             return stable;
@@ -344,7 +364,7 @@ namespace Tide
             var hit=new Hit();
             for(int s=side-1;s<=side+1;++s)
             {
-                byte[] tile=Resize(icon.Alpha,s);
+                byte[] tile=Resize(icon.Ink,s);
                 for(int slot=0;slot<6;++slot)
                 {
                     if((skipMask & (1<<slot))!=0)continue;
@@ -356,7 +376,9 @@ namespace Tide
                         {
                             int start=y*width+x;
                             if(before!=null && SlotScore(before,start,width,s,tile,slot==2,11)>=.74)hit.Multiple=true;
-                            double score=SlotScore(after,start,width,s,tile,slot==2,30);
+                            double score=SlotScore(after,start,width,s,tile,slot==2,icon.BrightStrokes?30:18);
+                            if(before!=null && score>=.75 && score<.97)
+                                score=Math.Max(score,SlotScore(after,start,width,s,tile,slot==2,icon.BrightStrokes?30:18,before));
                             if(score<.86)continue;
                             if(hit.Score>=.86 && Separate(start,hit.Origin,width,s))hit.Multiple=true;
                             if(score<=hit.Score)continue;
@@ -378,7 +400,7 @@ namespace Tide
             var bounds=grid.HasValue ? new Rectangle(grid.Value.X-pitch,grid.Value.Y-pitch,4*pitch,3*pitch)
                                      : new Rectangle(0,0,width,height);
             int[] points = new int[width * height / 3];
-            int n = 0, light = old ? 84 : 144, stroke = old ? 68 : 112;
+            int n = 0, light = old ? 84 : icon.BrightStrokes ? 144 : 110, stroke = old ? 68 : icon.BrightStrokes ? 112 : 86;
             for (int i = 0; i < width * height; ++i)
                 if (pixels[i] >= light && (!grid.HasValue || bounds.Contains(i%width,i/width)))
                 {
@@ -389,7 +411,7 @@ namespace Tide
             if (n < 5) return hit;
             for (int size = Math.Max(15, basis / (grid.HasValue ? 34 : 55)); size <= basis / 20 && size <= width; ++size)
             {
-                byte[] tile = Resize(icon.Alpha, size);
+                byte[] tile = Resize(icon.Ink, size);
                 int[] p = Probes(tile, size, width);
                 float[] model = Normalized(tile);
                 if (p == null || model == null) continue;
@@ -406,7 +428,14 @@ namespace Tide
                     if (pixels[points[i]] - Math.Min(pixels[start],pixels[start + size - 1]) < (old ? 26 : 55)) continue;
                     if (!Plausible(pixels,start,width,size,model,old)) continue;
                     if (--budget <= 0) return null;
-                    double score = Correlation(pixels, start, width, size, model, old ? 11 : 30);
+                    double score = Correlation(pixels, start, width, size, model, old ? 11 : icon.BrightStrokes ? 30 : 18);
+                    // A weak patch outside all six cells is often scenery
+                    // visible beside the HUD. It must not veto a strong
+                    // anchored addition. Keep the full margin for moved
+                    // glyphs with a clear match and for custom HUD layouts.
+                    if (old && grid.HasValue && score >= .50 && score < .74 &&
+                        (Math.Abs(start%width + size/2 - grid.Value.X - pitch) > pitch*1.5 ||
+                         Math.Abs(start/width + size/2 - grid.Value.Y - pitch*.5) > pitch)) continue;
                     if (old && score >= .50 && score < .74 &&
                         (--budget <= 0 || Correlation(pixels, start, width, size, model, 11, current) >= .45))
                         return null;
@@ -427,11 +456,11 @@ namespace Tide
             return hit;
         }
 
-        internal string MatchNew(Bitmap crop, Size gameSize, string[] candidates, string[] held, byte[] before)
+        internal string MatchNew(Bitmap crop, Size gameSize, string[] candidates, string[] held, byte[] before, string pressed=null)
         {
             if (crop == null || before == null || gameSize.Height < 600 || gameSize.Height > 8640 ||
                 crop.Size != Area(gameSize).Size || candidates == null || candidates.Length < 3 || candidates.Length > 4) return null;
-            int scale = (gameSize.Height + 1199) / 1200;
+            int scale = (gameSize.Height + 1599) / 1600;
             int width = crop.Width / scale, height = crop.Height / scale, basis = gameSize.Height / scale;
             if (width < 30 || width > 3200) return null;
             int length = width * height;
@@ -441,7 +470,7 @@ namespace Tide
             foreach (string id in candidates)
             {
                 Icon icon;
-                if (String.IsNullOrEmpty(id) || !icons.TryGetValue(id, out icon) || !icon.BrightStrokes) return null;
+                if (String.IsNullOrEmpty(id) || !icons.TryGetValue(id, out icon)) return null;
                 if (choices.ContainsKey(id)) return null;
                 choices.Add(id, icon);
             }
@@ -449,16 +478,31 @@ namespace Tide
             if (!Usable(after, length)) return null;
             string found = null;
             Hit winner = null;
+            Hit indicated = null;
+            double runnerUp=0;
             int budget = 16000;
             int stable=StableSlots(before,after,gameSize,scale,width,height);
             foreach(var item in choices)
             {
                 Hit hit=FindInSlots(item.Value,after,before,gameSize,scale,width,height,stable);
                 if(hit.Score<.86)continue;
-                if(winner!=null || hit.Multiple || hit.Model==null)return null;
-                winner=hit; found=item.Key;
+                if(hit.Multiple || hit.Model==null)return null;
+                if(winner!=null && Separate(hit.Origin,winner.Origin,width,hit.Size))return null;
+                if(item.Key==pressed)indicated=hit;
+                if(winner==null || hit.Score>winner.Score){
+                    if(winner!=null)runnerUp=winner.Score;
+                    winner=hit;found=item.Key;
+                }else runnerUp=Math.Max(runnerUp,hit.Score);
             }
             bool anchored=winner!=null && winner.Score>=.97;
+            // Compare at the actual HUD scale. Coarse atlas similarity alone
+            // rejects distinct cards whose symbols differ only at the edges.
+            // A click may break a tie only inside the same new cell. It can
+            // never supply the glyph, beat a clear winner or waive verification.
+            if(anchored && winner.Score-runnerUp<.015){
+                if(indicated==null || indicated.Score<.97 || winner.Score-indicated.Score>.01)return null;
+                winner=indicated;found=pressed;
+            }
             if(!anchored)
             {
                 winner=null;found=null;
@@ -493,7 +537,7 @@ namespace Tide
             if (winner == null) return null;
             Icon selected = choices[found];
             // Two unselected cards may share a glyph. Only the selected one must stand apart.
-            foreach (Icon other in choices.Values)
+            if(!anchored)foreach (Icon other in choices.Values)
                 if (other != selected && Dot(other.Feature, selected.Feature) >= .80) return null;
             foreach (string id in held ?? new string[0])
             {
@@ -503,7 +547,7 @@ namespace Tide
                 if(similarity<.80)continue;
                 // A lookalike must itself be accounted for in an unchanged
                 // cell. Identical glyphs still cannot disambiguate the pick.
-                if(!anchored || stable==0 || similarity>=.99 ||
+                if(!anchored || stable==0 || id==found ||
                    FindInSlots(prior,after,null,gameSize,scale,width,height,~stable).Score<.95)return null;
             }
             Point? grid=anchored ? (Point?)FirstSlot(gameSize,scale) : null;
@@ -517,7 +561,7 @@ namespace Tide
                 for (int x = 0; x < winner.Size; ++x)
                 {
                     int pos = winner.Origin + y * width + x;
-                    if (after[pos] < 148 || winner.Model[y * winner.Size + x] <= 0) continue;
+                    if (after[pos] < (selected.BrightStrokes ? 148 : 108) || winner.Model[y * winner.Size + x] <= 0) continue;
                     ++strokes;
                     if (before[pos] < 105 && after[pos] - before[pos] >= 70) ++fresh;
                 }
@@ -530,6 +574,7 @@ namespace Tide
         {
             internal string Id;
             internal int Side;
+            internal bool Bright;
             internal byte[] Tile;
             internal int[] Points;
             internal float[] Model;
@@ -544,15 +589,14 @@ namespace Tide
             foreach (var pair in icons)
             {
                 Icon icon = pair.Value;
-                if (!icon.BrightStrokes || (!icon.Unique && icon.Similar.Exists(other =>
-                    Dot(icon.Feature,other.Feature)>=.99))) continue;
+                if (!icon.Unique && icon.Similar.Exists(other => Dot(icon.Feature,other.Feature)>=.99)) continue;
                 for (int s = side - 1; s <= side + 1; ++s)
                 {
-                    byte[] tile = Resize(icon.Alpha, s);
+                    byte[] tile = Resize(icon.Ink, s);
                     int[] points = Probes(tile, s, width);
                     float[] model = Normalized(tile);
                     if (points != null && model != null)
-                        templates.Add(new SlotTemplate { Id = pair.Key, Side = s, Points = points, Model = model, Tile = tile });
+                        templates.Add(new SlotTemplate { Id = pair.Key, Side = s, Points = points, Model = model, Tile = tile, Bright = icon.BrightStrokes });
                 }
             }
             slotSide = side;
@@ -569,17 +613,19 @@ namespace Tide
             {
                 int s = template.Side;
                 int[] p = template.Points;
+                int light=template.Bright ? 144 : 110, stroke=template.Bright ? 112 : 86;
+                int minimum=template.Bright ? 30 : 18;
                 for (int y = cy - s / 2 - radius; y <= cy - s / 2 + radius; ++y)
                     for (int x = cx - s / 2 - radius; x <= cx - s / 2 + radius; ++x)
                     {
                         int start = y * width + x;
                         if (image[start] > 110 || image[start + s - 1] > 110 ||
-                            image[start + p[0]] < 144 || image[start + p[1]] < 112 ||
-                            image[start + p[2]] < 112 || image[start + p[3]] < 112 ||
-                            image[start + p[4]] < 112) continue;
+                            image[start + p[0]] < light || image[start + p[1]] < stroke ||
+                            image[start + p[2]] < stroke || image[start + p[3]] < stroke ||
+                            image[start + p[4]] < stroke) continue;
                         if (!Plausible(image, start, width, s, template.Model, false)) continue;
-                        double value = clipped ? SlotScore(image,start,width,s,template.Tile,true,30)
-                                               : Correlation(image, start, width, s, template.Model);
+                        double value = clipped ? SlotScore(image,start,width,s,template.Tile,true,minimum)
+                                               : Correlation(image, start, width, s, template.Model,minimum);
                         if (value <= score) continue;
                         best = template;
                         origin = start;
@@ -637,7 +683,7 @@ namespace Tide
         internal bool SupportsTitle(Bitmap crop, Size gameSize, Point cursor, string id)
         {
             Icon icon;
-            if (crop == null || id == null || !icons.TryGetValue(id, out icon) || !icon.BrightStrokes ||
+            if (crop == null || id == null || !icons.TryGetValue(id, out icon) ||
                 !new Rectangle(Point.Empty, crop.Size).Contains(cursor) ||
                 gameSize.Height < 600 || gameSize.Height > 8640) return false;
             int scale = (gameSize.Height + 1199) / 1200;
@@ -661,7 +707,7 @@ namespace Tide
         internal bool SupportsHeader(Bitmap tile, int unit, string id)
         {
             Icon icon;
-            if (tile == null || id == null || !icons.TryGetValue(id, out icon) || !icon.BrightStrokes)
+            if (tile == null || id == null || !icons.TryGetValue(id, out icon))
                 return false;
             int scale = (unit + 1199) / 1200;
             int w = tile.Width / scale, h = tile.Height / scale;
@@ -685,7 +731,7 @@ namespace Tide
             {
                 Icon icon;
                 if (String.IsNullOrEmpty(id) || !icons.TryGetValue(id, out icon) ||
-                    !icon.BrightStrokes || choices.ContainsKey(id)) return null;
+                    choices.ContainsKey(id)) return null;
                 choices.Add(id, icon);
                 possible |= icon.Unique;
             }
@@ -756,7 +802,7 @@ namespace Tide
                 double best = 0;
                 for (int size = Math.Max(15, basis / 55); size <= basis / 20 && size <= width; ++size)
                 {
-                    byte[] tile = Resize(item.Value.Alpha, size);
+                    byte[] tile = Resize(item.Value.Ink, size);
                     int[] p = Probes(tile, size, width);
                     float[] model = Normalized(tile);
                     if (p == null || model == null) continue;

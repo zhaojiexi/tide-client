@@ -35,15 +35,16 @@ namespace Tide
         private readonly Dictionary<string,string> punctuationRivals=new Dictionary<string,string>();
         private readonly OcrEngine engine;
         private readonly Func<byte[],int,int,string[]> readText;
+        private readonly TitleTemplates templates;
         private ulong[] fingerprints;
         private Size lastSize;
         private bool lastDetected, canCheckIcons, retried;
         private string[] previous;
         // Approximate text and second-pass text both require a unique icon.
-        private int tentativeSlots;
+        private int tentativeSlots,templateSlots;
         private OfferIconReader icons;
         private string[] checkedTitles, checkedSlots;
-        private int checkedTentative;
+        private int checkedTentative,checkedTemplates;
         private Size checkedSize;
         internal bool NeedsIconCheck { get; private set; }
         private static readonly string[] None = new string[0];
@@ -66,6 +67,7 @@ namespace Tide
             }
             for(int i=0;i<PentakillIds.Length;i++)titles[PentakillNames[i]]=PentakillIds[i];
             if (ocr != null) { readText=ocr; return; }
+            templates=new TitleTemplates(names.Where(p=>!IsPentakillId(p.Key)).ToDictionary(p=>p.Key,p=>p.Value));
             try { engine = OcrEngine.TryCreateFromLanguage(new Language("zh-CN")); }
             catch (Exception) { Status = "无法启动 Windows 中文文字识别"; return; }
             if (engine != null) readText=ReadText;
@@ -299,6 +301,7 @@ namespace Tide
             if(previous.Length==0){checkedTitles=checkedSlots=null;return None;}
             if(IsPentakill(previous))return (string[])previous.Clone();
             if(canCheckIcons && checkedTitles!=null && checkedSize==client && checkedTentative==tentativeSlots
+               && checkedTemplates==templateSlots
                && Same(checkedTitles,previous))
                 return (string[])checkedSlots.Clone();
             NeedsIconCheck=canCheckIcons;
@@ -320,7 +323,8 @@ namespace Tide
             if(!NeedsIconCheck || previous==null || ids==null || ids.Length!=previous.Length ||
                strip==null || strip.Size!=IconBand(client).Size)return ids;
             if(icons==null)icons=new OfferIconReader(siteDirectory);
-            checkedSlots=icons.Verify(strip,client,previous,tentativeSlots,punctuationRivals);
+            checkedSlots=icons.Verify(strip,client,previous,tentativeSlots,punctuationRivals,templateSlots);
+            checkedTemplates=templateSlots;
             checkedSize=client; checkedTitles=(string[])previous.Clone(); checkedTentative=tentativeSlots;
             NeedsIconCheck=false;
             return (string[])checkedSlots.Clone();
@@ -339,7 +343,7 @@ namespace Tide
                 return None;
             }
             byte[] sheet;
-            bool detected, isolated=false, alternateZoom=false;
+            bool detected, isolated=false, alternateZoom=false, partialRetry=false;
             int count;
             ulong[] marks;
             string[] kept;
@@ -369,9 +373,16 @@ namespace Tide
                 if (marks!=null && previous!=null && lastSize==client && lastDetected==detected &&
                     fingerprints.SequenceEqual(marks)){
                     var cached=ReuseIcons(client);
-                    // A lone badge can survive a reroll. It must not prevent
-                    // the other slots from getting their one automatic retry.
-                    if(!detected || cached.Count(id=>!String.IsNullOrEmpty(id))>=2 || (!rescan && retried))
+                    // A stable partial offer would otherwise stay incomplete
+                    // until a reroll. Retry missing text once, after the
+                    // overlay confirms the other slots. Respect icon vetoes.
+                    int hits=cached.Count(id=>!String.IsNullOrEmpty(id));
+                    partialRetry=hits>=2 && hits<count && !retried && checkedSlots!=null &&
+                        !IsPentakill(cached) && confirmed!=null && confirmed.Length==count &&
+                        Enumerable.Range(0,count).All(i=>String.IsNullOrEmpty(cached[i])
+                            ? String.IsNullOrEmpty(confirmed[i]) && String.IsNullOrEmpty(previous[i])
+                            : confirmed[i]==cached[i]);
+                    if(!detected || (hits>=2 && !partialRetry) || (!rescan && retried))
                         return cached;
                     isolated=true;
                     alternateZoom=retried;
@@ -393,14 +404,23 @@ namespace Tide
             previous = null;
             try
             {
-                tentativeSlots=0;
+                tentativeSlots=templateSlots=0;
                 retried=isolated;
                 string[] found = sheet==null ? kept : isolated ? ReadSeparately(sheet,count,alternateZoom?1.25:1.5,kept) :
                     Recognize(sheet, count, kept, client.Height);
+                if(partialRetry)
+                    for(int i=0;i<found.Length;i++)
+                        if((kept==null || String.IsNullOrEmpty(kept[i])) && !String.IsNullOrEmpty(found[i]))
+                            tentativeSlots|=1<<i;
                 if(IsPentakill(found))found=CheckPentakill(found,sheet);
                 else if(engine!=null && detected && found.Length==count &&
                         (tentativeSlots!=0 || found.Any(String.IsNullOrEmpty)))
                     RecoverTitles(band,client,found);
+                if(detected && canCheckIcons && templates!=null && !IsPentakill(found) &&
+                   (found.Length==0 || tentativeSlots!=0 || found.Any(String.IsNullOrEmpty))){
+                    if(found.Length==0)found=new string[count];
+                    MatchTitles(band,client,found);
+                }
                 if(sheet!=null && tentativeSlots!=0){
                     for(int slot=0;slot<found.Length;slot++){
                         string marked;
@@ -424,6 +444,27 @@ namespace Tide
                 ForgetOffer();
                 Status = "Windows 中文文字识别暂时不可用";
                 return None;
+            }
+        }
+
+        // A short, lost or garbled line may still have a distinctive full
+        // shape. Use only ordinary names, keep exact OCR and require the icon
+        // on the same card before showing any result from this fallback.
+        private void MatchTitles(Bitmap band,Size client,string[] ids)
+        {
+            int h=client.Height,left=Band(client).Left;
+            int rx=(int)(h*.112),ry=(int)(h*.018);
+            Point[] centers=Anchors(client,ids.Length);
+            var seen=new HashSet<string>(ids);
+            for(int i=0;i<ids.Length;i++){
+                int bit=1<<i;
+                if(!String.IsNullOrEmpty(ids[i]) && (tentativeSlots&bit)==0)continue;
+                var region=new Rectangle(centers[i].X-left-rx,band.Height/2-ry,2*rx,2*ry);
+                string id=templates.Match(band,region,(float)(h*21/1080.0),(float)(h*26/1080.0));
+                if(id==null || (id!=ids[i] && !seen.Add(id)))continue;
+                ids[i]=id;
+                tentativeSlots|=bit;
+                templateSlots|=bit;
             }
         }
 

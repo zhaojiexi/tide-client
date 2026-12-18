@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Collections.Generic;
+using System.Linq;
 using System.Web.Script.Serialization;
 using Tide;
 
@@ -173,6 +174,52 @@ class HeldIconDelta
                 Check(reader.ReadSlots(rim,game)[2]==expected,"independent third cell with portrait "+id);
             }
         }
+        // The two cards deliberately share a glyph. A press alone cannot
+        // prove a pick and a new icon alone cannot distinguish the pair.
+        using(var bg=Canvas(game))
+        using(var after=Canvas(game))
+        {
+            var roi=HeldIconReader.Area(game);
+            var baseline=HeldIconReader.Baseline(bg,game);
+            Stamp(after,"2083",512-roi.X,982-roi.Y,41);
+            foreach(var choices in new[]{new[]{"2083","1038","2065"},new[]{"2065","2083","1038","3018"}})
+            {
+                var press=new OfferPress();
+                int at=Array.IndexOf(choices,"1038");
+                int x=(int)Math.Round(960+(at-(choices.Length-1)*.5)*1080*.342);
+                Action<int> click=y=>{
+                    Check(press.Watch(choices,0,100),"armed on stable offer");
+                    press.Sample(false,0,0,1920,1080,101);
+                    press.Sample(true,x,y,1920,1080,155);
+                    Check(press.For(choices,170)==null,"cannot confirm while visible");
+                    press.Watch(choices,1,400);
+                    press.Watch(empty,2,650);
+                };
+                click(400);
+                string picked=press.For(choices,1000);
+                Check(picked=="1038","pressed card in "+choices.Length);
+                Check(reader.MatchNew(bg,game,choices,empty,baseline,picked)==null,"click and no new icon");
+                Check(reader.MatchNew(after,game,choices,empty,baseline)==null,"lookalikes need disambiguation");
+                Check(reader.MatchNew(after,game,choices,empty,baseline,picked)==picked,"press breaks same-glyph tie");
+                Check(reader.MatchNew(after,game,choices,empty,baseline,"2065")==null,"unrelated press");
+                Check(press.For(new[]{"1038","2083","3018"},1000)==null,"changed offer");
+                Check(press.For(choices,9200)==null,"expired press");
+                click(856);
+                Check(press.For(choices,1000)==null,"reroll button");
+                click(400);
+                press.Watch(choices,0,700);
+                Check(press.For(choices,1000)==null,"reopened offer");
+                click(400);
+                press.Clear();
+                Check(press.For(choices,1000)==null,"focus change");
+            }
+            foreach(string id in new[]{"2065","3078","3058"})
+            using(var pick=Canvas(game)){
+                Stamp(pick,id,512-roi.X,982-roi.Y,41,215);
+                Check(reader.MatchNew(pick,game,new[]{"2065","3078","3058"},empty,baseline,id)==id,
+                    "dark glyph and close variants "+id);
+            }
+        }
         // A dim glyph over a bright HUD element can move when the HUD reflows.
         var small = new Size(1280, 720);
         using (var bg = Canvas(small))
@@ -186,6 +233,39 @@ class HeldIconDelta
                 Check(reader.MatchNew(after, small, cards, empty, HeldIconReader.Baseline(bg, small)) == null,
                       "moved dim glyph over clutter");
             }
+        }
+        // Exercise every regular glyph over a busy but stationary background,
+        // with same-tier alternatives. No real input or screenshot required.
+        var stats=new JavaScriptSerializer{MaxJsonLength=33554432}.Deserialize<Dictionary<string,object>>(
+            File.ReadAllText(Path.Combine(root,"data","stats.json")));
+        var all=(Dictionary<string,object>)stats["augments"];
+        var shuffle=new Random(1394);
+        var clutter=new Random(129);
+        using(var bg=Canvas(game))
+        {
+            for(int i=0;i<120;i++){
+                int c=clutter.Next(45,225);
+                Box(bg,clutter.Next(bg.Width),clutter.Next(bg.Height),clutter.Next(3,18),clutter.Next(2,10),c);
+            }
+            var before=HeldIconReader.Baseline(bg,game);
+            var roi=HeldIconReader.Area(game);
+            foreach(var tier in all.Keys.GroupBy(id=>((Dictionary<string,object>)all[id])["rarity"]))
+            {
+                var pool=tier.OrderBy(id=>shuffle.Next()).ToArray();
+                for(int j=0;j<pool.Length;j+=3){
+                    var cards=Enumerable.Range(j,3).Select(k=>pool[k%pool.Length]).ToArray();
+                    for(int i=0;i<3 && j+i<pool.Length;i++)
+                    using(var after=(Bitmap)bg.Clone()){
+                        string pick=cards[i];
+                        Stamp(after,pick,512-roi.X,982-roi.Y,41,215);
+                        string noPress=reader.MatchNew(after,game,cards,empty,before);
+                        Check(noPress==null || noPress==pick,"wrong without press "+pick);
+                        Check(reader.MatchNew(after,game,cards,empty,before,pick)==pick,"new icon over clutter "+pick);
+                        Check(reader.MatchNew(bg,game,cards,empty,before,pick)==null,"unchanged icon over clutter "+pick);
+                    }
+                }
+            }
+            Console.WriteLine("Verified every ordinary icon over clutter: "+all.Count);
         }
         atlas.Dispose();
         Console.WriteLine("Held icon delta tests passed: " + passed);

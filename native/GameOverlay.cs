@@ -20,6 +20,7 @@ namespace Tide
         [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hwnd,out NativeRect rect);
         [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hwnd,ref Point point);
         [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);
+        [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd,out int pid);
         private readonly Timer timer=new Timer{Interval=140};
         private readonly Stopwatch clock=Stopwatch.StartNew();
@@ -44,6 +45,8 @@ namespace Tide
         private HeldTooltipReader tooltipReader;
         private readonly HeldTooltipGate tooltipGate=new HeldTooltipGate();
         private readonly HeldTracker heldTracker=new HeldTracker();
+        private readonly OfferPress offerPress=new OfferPress();
+        private readonly Timer pressTimer=new Timer{Interval=16};
         private readonly RecoveryHistory recovery=new RecoveryHistory();
         private string[] baselineIds;
         private byte[] baselinePixels;
@@ -80,6 +83,7 @@ namespace Tide
             data=stats; notify=post; art=new OverlayArt(stats);
             names=data.Augments.Keys.ToDictionary(id=>id,id=>data.Aug(id));
             timer.Tick+=Tick;
+            pressTimer.Tick+=SampleCardPress;
         }
         // A statistics refresh must not lose the game handle, manual corrections
         // or the end-of-game notification. Swap readers between capture jobs.
@@ -160,6 +164,7 @@ namespace Tide
             disposed=true;epoch++;
             ClearHeldCheck();
             timer.Stop();timer.Dispose();
+            pressTimer.Dispose();
             if(rescanButton!=null)rescanButton.Dispose();
             if(mainButton!=null)mainButton.Dispose();
             foreach(var label in labels) label.Dispose();
@@ -172,10 +177,23 @@ namespace Tide
         }
         private void ClearHeldCheck()
         {
+            pressTimer.Stop();offerPress.Clear();
             tooltipGate.Reset();
             heldTracker.Clear();
             baselineIds=null;baselinePixels=null;
             slotSample=null;nextSlots=0;
+        }
+        private void SampleCardPress(object sender,EventArgs args)
+        {
+            // Poll only the primary button while the known game owns focus
+            // and a complete choice is visible. No input hook or event log.
+            if(disposed || !opt.enabled || !opt.cards || game==IntPtr.Zero ||
+               foreground!=game || GetForegroundWindow()!=game){
+                pressTimer.Stop();offerPress.Clear();return;
+            }
+            bool down=(GetAsyncKeyState(SystemInformation.MouseButtonsSwapped ? 2 : 1)&0x8000)!=0;
+            Point p=down ? Cursor.Position : Point.Empty;
+            offerPress.Sample(down,p.X-bounds.X,p.Y-bounds.Y,bounds.Width,bounds.Height,clock.ElapsedMilliseconds);
         }
         private void ClearLabels()
         {
@@ -488,6 +506,7 @@ namespace Tide
             string[] held=opt.held??new string[0];
             bool verify=mode==2 && cards && data.IconsCurrent && current!=null && restoringHeld==null && held.Length<6;
             string[] toCheck=verify && !refresh?heldTracker.Due(clock.ElapsedMilliseconds):new string[0];
+            string pressed=offerPress.For(toCheck,clock.ElapsedMilliseconds);
             var pending=verify && !heldTracker.Pending ? recovery.Due(clock.ElapsedMilliseconds) : new string[0][];
             int generation=recovery.Generation;
             var recovered=new string[pending.Length];
@@ -570,7 +589,7 @@ namespace Tide
                                     if(checkSlots && offer.Length==0)slots=heldReader.ReadSlots(crop,area.Size);
                                     if(toCheck.Length>0 && offer.Length==0)
                                         match=before!=null && beforeIds!=null && beforeIds.SequenceEqual(toCheck)
-                                            ?heldReader.MatchNew(crop,area.Size,toCheck,held,before)
+                                            ?heldReader.MatchNew(crop,area.Size,toCheck,held,before,pressed)
                                             :heldReader.Match(crop,area.Size,toCheck);
                                     for(int i=0;i<pending.Length;i++){
                                         var group=pending[i];
@@ -615,6 +634,7 @@ namespace Tide
                         if(!skill && verify && current==opt.hero){
                             baselineIds=beforeIds;baselinePixels=before;
                             long now=clock.ElapsedMilliseconds;
+                            pressTimer.Enabled=offerPress.Watch(visible,misses,now);
                             heldTracker.Observe(visible,misses,now,opt.held,before!=null?beforeIds:null);
                             recovery.Observe(visible,misses,opt.held,now);
                             if(toCheck.Length>0 && offer.Length==0){
@@ -630,8 +650,8 @@ namespace Tide
                                 if(picked!=null)RecordHeld(new[]{picked},now);
                             }
                             if(checkSlots && offer.Length==0)ConfirmSlots(slots,now);
-                            if(misses>=2 && !heldTracker.Pending){baselineIds=null;baselinePixels=null;}
-                        }
+                            if(misses>=2 && !heldTracker.Pending){baselineIds=null;baselinePixels=null;offerPress.Clear();}
+                        }else{pressTimer.Stop();offerPress.Clear();}
                     }
                     if(current==null)Status("等待识别英雄，或在主窗口手动切换");
                     else if(reader!=null && !string.IsNullOrEmpty(reader.Status) && reader.Status.Contains("安装"))Status(reader.Status);

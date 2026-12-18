@@ -132,6 +132,40 @@ class OfferIcons
         }
         Console.WriteLine("PASS shared-art 1322 / 3004 title punctuation and icon confirmation");
     }
+    static void TemplateChecks(OfferIconReader verifier)
+    {
+        var size=new Size(1920,1080);
+        var cards=new[]{"1311","2043","2016"};
+        var templates=new TitleTemplates(names);
+        var centers=CardReader.Anchors(size,3);
+        var area=CardReader.Band(size);
+        using(var band=Titles(size,cards))
+        using(var empty=Titles(size,new[]{"","",""})){
+            for(int i=0;i<cards.Length;i++){
+                var region=new Rectangle(centers[i].X-area.X-120,band.Height/2-19,240,38);
+                Check(templates.Match(band,region,21,26)==cards[i],"Missing complete heading "+cards[i]);
+                Check(templates.Match(empty,region,21,26)==null,"Blank region matched a template");
+                if(i!=0)continue;
+                var ambiguous=new TitleTemplates(new Dictionary<string,string>{
+                    {cards[0],names[cards[0]]},{cards[1],names[cards[0]]}});
+                Check(ambiguous.Match(band,region,26)==null,"Identical headings were not rejected");
+            }
+        }
+        using(var strip=Icons(size,cards))
+        using(var blank=Icons(size,new[]{"","",""}))
+        using(var conflict=Icons(size,new[]{"3132","3132","3132"})){
+            Check(verifier.Verify(strip,size,cards,7,null,7).SequenceEqual(cards),"Matching heading and artwork disagreed");
+            Check(verifier.Verify(blank,size,cards,7,null,7).All(String.IsNullOrEmpty),"Template accepted without artwork");
+            Check(verifier.Verify(conflict,size,cards,7,null,7).All(String.IsNullOrEmpty),"Template bypassed icon conflict");
+        }
+        var coloured=new[]{"2096","2065","1092"};
+        foreach(int h in new[]{720,1440}){
+            var screen=new Size(h*16/9,h);
+            using(var strip=Icons(screen,coloured))
+                Check(verifier.Verify(strip,screen,coloured,0).SequenceEqual(coloured),"Opaque halo vetoed an exact title");
+        }
+        Console.WriteLine("PASS full title templates, ambiguous text, icon support and coloured artwork");
+    }
     static void TaggedTitles(string root,Size size)
     {
         var cards=new[]{"3071","1151","3263"};
@@ -407,6 +441,26 @@ class OfferIcons
     }
     static void RerollChecks(string root, Size size)
     {
+        foreach(var ids in new[]{new[]{"3132","3018","3081"},new[]{"3132","3018","3081","1058"}})
+        using(var band=Titles(size,ids))
+        using(var strip=Icons(size,ids)){
+            bool retry=false;
+            int singles=0;
+            var partial=new CardReader(names,(sheet,count,timeout)=>{
+                if(count>1)return ids.Select((id,i)=>i==1 ? "" : names[id]).ToArray();
+                if(retry)++singles;
+                return new[]{retry ? names["3018"] : ""};
+            });
+            var result=partial.VerifyIcons(strip,size,partial.Read(band,size),root);
+            Check(result.Length==ids.Length && String.IsNullOrEmpty(result[1]),"Premature recovery");
+            var stable=(string[])result.Clone();
+            stable[1]=null;
+            retry=true;
+            var pending=partial.Read(band,size,true,stable);
+            Check(singles==1 && partial.NeedsIconCheck && String.IsNullOrEmpty(pending[1]),"Only retry confirmed gaps");
+            Check(partial.VerifyIcons(strip,size,pending,root).SequenceEqual(ids),"Incomplete stable offer");
+            Check(partial.Read(band,size,true,stable).SequenceEqual(ids) && singles==1,"Repeated partial retry");
+        }
         // After the two right-hand cards reroll, simulate batch OCR dropping
         // the first line even though its actual pixels have not changed.
         string[] words=null;
@@ -495,6 +549,7 @@ class OfferIcons
         string[] ids={"3018","3132","3081"};
         DonationTitle(root);
         ExclamationTitles(root);
+        TemplateChecks(verifier);
         FailedOfferRetry(root);
         SmallTitleRetry(root);
         foreach(int height in new[]{720,1080,1440}){

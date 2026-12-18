@@ -5,6 +5,7 @@ using System.Drawing.Text;
 using System.IO;
 using System.Collections.Generic;
 using System.Web.Script.Serialization;
+using Map = System.Collections.Generic.Dictionary<string,object>;
 using Tide;
 
 class HeldTooltipTest
@@ -119,6 +120,45 @@ class HeldTooltipTest
         Console.WriteLine("PASS 1080p centered tooltips, covered icons and bounded short hover");
     }
 
+    // Exercise the same OCR, complete-heading comparison, icon check and
+    // two-observation gate used for hovering without any prior candidates.
+    private static void CheckAllHeadings(string root, HeldIconReader icons)
+    {
+        var js=new JavaScriptSerializer { MaxJsonLength=33554432 };
+        var data=(Map)js.DeserializeObject(File.ReadAllText(Path.Combine(root,"data","stats.json")));
+        var names=new Dictionary<string,string>();
+        foreach(var pair in (Map)data["augments"])
+            names.Add(pair.Key,(string)((Map)pair.Value)["name"]);
+        var reader=new HeldTooltipReader(names,icons);
+        var size=new Size(1920,1080);
+        var box=Rectangle.FromLTRB(606,690,1313,857);
+        var cursor=new Point(578,1002);
+        foreach(var entry in names)
+        using(var sample=Centered(size,cursor,box,entry.Value,entry.Key))
+        {
+            var gate=new HeldTooltipGate();
+            gate.Due(0,size,cursor,true);
+            string found=null;
+            for(long now=100;now<=400 && found==null;now+=150)
+            {
+                if(!gate.Due(now,size,cursor,true))continue;
+                var id=reader.Read(sample,size,cursor);
+                if(id!=null && id!=entry.Key)throw new Exception("wrong heading "+entry.Key+" -> "+id);
+                found=gate.Verify(now+10,cursor,id);
+            }
+            Check(found==entry.Key,"confirmed centered heading "+entry.Key);
+        }
+        using(var b=Centered(size,cursor,box,"黄铜爆音","3081"))
+            Check(reader.Read(b,size,cursor)==null,"a complete template cannot override a conflicting icon");
+        using(var b=Centered(size,cursor,box,"黄铜爆音效果","3071"))
+            Check(reader.Read(b,size,cursor)==null,"a partial header cannot confirm even a matching icon");
+        names.Add("duplicate","黄 铜 爆 音");
+        var ambiguous=new HeldTooltipReader(names,icons);
+        using(var b=Centered(size,cursor,box,"黄铜爆音","3071"))
+            Check(ambiguous.Read(b,size,cursor)==null,"duplicate normalized headings cannot use the template fallback");
+        Console.WriteLine("PASS all {0} bundled tooltip headings and negative controls",names.Count-1);
+    }
+
     [MTAThread]
     static void Main(string[] args)
     {
@@ -180,6 +220,7 @@ class HeldTooltipTest
             var ambiguous=new HeldTooltipReader(names,icons);
             Check(ambiguous.Read(b,size,cursor)==null,"duplicate title remains unknown");
         }
+        CheckAllHeadings(args[0],icons);
         atlas.Dispose();
         Console.WriteLine("Held tooltip checks passed: "+passed);
     }

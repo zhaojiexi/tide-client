@@ -90,6 +90,7 @@ namespace Tide
     internal sealed class HeldTooltipReader
     {
         private readonly Dictionary<string,string> titles = new Dictionary<string,string>();
+        private readonly TitleTemplates templates;
         private readonly HeldIconReader icons;
         private readonly OcrEngine engine;
 
@@ -101,8 +102,15 @@ namespace Tide
                 string title = Key(entry.Value);
                 if (title.Length != 0) titles[title] = titles.ContainsKey(title) ? null : entry.Key;
             }
+            var unique = new Dictionary<string,string>();
+            foreach (var entry in names)
+            {
+                string id;
+                if (titles.TryGetValue(Key(entry.Value), out id) && id != null) unique[id] = entry.Value;
+            }
+            templates = new TitleTemplates(unique);
             try { engine = OcrEngine.TryCreateFromLanguage(new Language("zh-CN")); }
-            catch (Exception) { } // No language pack: keep the existing icon-only path.
+            catch (Exception) { } // The full-heading template check is still available.
         }
 
         // Keep punctuation: two distinct Chinese names differ only by a '!'.
@@ -143,7 +151,7 @@ namespace Tide
         internal string Read(Bitmap crop, Size gameSize, Point cursor)
         {
             Rectangle area = Area(gameSize, cursor);
-            if (engine == null || icons == null || crop == null || area.IsEmpty || crop.Size != area.Size) return null;
+            if (icons == null || crop == null || area.IsEmpty || crop.Size != area.Size) return null;
             bool slots = InSlots(gameSize, cursor);
             cursor.Offset(-area.X, -area.Y);
             int width = crop.Width, height = crop.Height;
@@ -161,17 +169,21 @@ namespace Tide
             }
             Rectangle header = Header(pixels, width, height, cursor, Math.Min(gameSize.Height, 2160));
             if (header.IsEmpty) return null;
-            string title = Recognize(pixels, width, header, 2);
-            string id;
-            if (!titles.TryGetValue(Key(title), out id))
-            {
-                // Heavy contrast can merge adjacent strokes. Retry this exact
-                // heading more softly, never look for a name in the body.
-                title = Recognize(pixels, width, header, 1);
-                if (!titles.TryGetValue(Key(title), out id)) return null;
-            }
+            string id = Heading(crop, pixels, header, Math.Min(gameSize.Height, 2160));
             if (id == null) return null;
             return icons.SupportsTitle(crop, gameSize, cursor, id) ? id : null;
+        }
+
+        private string Heading(Bitmap crop, int[] pixels, Rectangle region, int unit)
+        {
+            // Heavy contrast can join strokes. Retry the same line more softly,
+            // then compare the complete heading against rendered local names.
+            // Never use fragments, body text or the icon alone as a title.
+            string id;
+            if (engine != null &&
+                (titles.TryGetValue(Key(Recognize(pixels,crop.Width,region,2)),out id) ||
+                 titles.TryGetValue(Key(Recognize(pixels,crop.Width,region,1)),out id))) return id;
+            return templates.Match(crop,region,unit/54f);
         }
 
         // This layout is anchored to the HUD, not the cursor. Its bottom border
@@ -218,9 +230,7 @@ namespace Tide
                     }
                 if (x1-left>unit/10 || last-first<unit/100 || x2-x1<unit/50) return null;
                 var title = Rectangle.FromLTRB(x1-1,first-1,x2+2,last+2);
-                string id;
-                if (!titles.TryGetValue(Key(Recognize(p,w,title,2)),out id) &&
-                    !titles.TryGetValue(Key(Recognize(p,w,title,1)),out id)) return null;
+                string id=Heading(crop,p,title,unit);
                 if (id == null) return null;
                 int side=(int)Math.Round(unit*.062);
                 using (var tile=crop.Clone(new Rectangle(left+pad,y+pad,side,side),PixelFormat.Format32bppArgb))
