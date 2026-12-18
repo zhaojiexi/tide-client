@@ -289,8 +289,10 @@ namespace Tide
 
         private static void AtomicWrite(string path, byte[] body)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path));
-            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            string directory = Path.GetDirectoryName(path);
+            Directory.CreateDirectory(directory);
+            // Keep the temporary name independent of the 64-character snapshot hash.
+            string temp = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
             try
             {
                 File.WriteAllBytes(temp, body);
