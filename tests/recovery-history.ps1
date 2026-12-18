@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -LiteralPath $PSScriptRoot
 $source = Join-Path $root 'native\RecoveryHistory.cs'
+$tracker = Join-Path $root 'native\HeldTracker.cs'
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ('tide-history-' + [Guid]::NewGuid().ToString('N'))
 $out = (New-Item -ItemType Directory -Path $temporary).FullName
@@ -105,6 +106,45 @@ internal static class RecoverySpec
         s=new Scenario();s.Open(A);
         s.history.Observe(Empty,2,new[]{"101"},s.now+=300);s.Trigger();
         Check(s.Due().Length==0,"a candidate recorded while closing is not archived");
+    }
+
+    static void ClosingFade()
+    {
+        var split = new[]{"101","","103"};
+        var s=new Scenario();
+        s.Open(A);s.Open(A);s.Open(split);
+        s.history.Suspend(Empty);s.Trigger();
+        Check(Contains(s.Next(),A),"a brief same-position fade survives a focus change");
+        Check(s.Probe("102").Length==0 && s.Probe("102").SequenceEqual(new[]{"102"}),
+              "the faded card still needs two fresh HUD confirmations");
+        s=new Scenario();s.Open(B);s.Open(B);
+        s.Open(new[]{"201","202","","204"});s.Open(new[]{"201","","","204"});
+        s.history.Observe(Empty,1,Empty,s.now+=300);
+        s.history.Observe(Empty,2,Empty,s.now+=300);s.Trigger();
+        Check(Contains(s.Next(),B),"a short shrinking four-card fade survives the closing debounce");
+        s=new Scenario();s.Open(A);s.Open(A);s.Open(new[]{"","102",""});
+        s.history.Suspend(Empty);s.Trigger();
+        Check(Contains(s.Next(),A),"one remaining title can preserve an already settled offer");
+        s=new Scenario();s.Open(A);s.Open(A);s.Open(split);s.Open(split);
+        s.history.Suspend(Empty);s.Trigger();
+        var due=s.Next();
+        Check(!Contains(due,A) && Contains(due,new[]{"101","103"}),"a stable partial reroll retains only confirmed slots");
+        foreach (var changed in new[]{new[]{"101","","301"},new[]{"103","","101"},
+                                      new[]{"","102","103",""},new[]{"101","102",""}}) {
+            s=new Scenario();s.Open(A);s.Open(A);s.Open(split);s.Open(changed);
+            s.history.Suspend(Empty);s.Trigger();
+            Check(s.Due().Length==0,"changed, moved or reappearing slots invalidate the full offer");
+        }
+        s=new Scenario();s.Open(A);s.Open(A);
+        s.history.Observe(split,0,Empty,s.now+=801);
+        s.history.Suspend(Empty);s.Trigger();
+        Check(s.Due().Length==0,"a delayed partial has no fading allowance");
+        s=new Scenario();s.Open(A);s.Open(A);s.Open(split);
+        s.history.Observe(Empty,2,Empty,s.now+=1301);s.Trigger();
+        Check(s.Due().Length==0,"a slow close cannot archive a stale fade");
+        s=new Scenario();s.Open(A);s.Open(A);s.Open(split);
+        s.history.Sync(new[]{"102"},Empty);s.history.Suspend(Empty);s.Trigger();
+        Check(s.Due().Length==0,"a removed fading card remains blocked");
     }
 
     static void Verification()
@@ -273,14 +313,14 @@ internal static class RecoverySpec
     static int Main()
     {
         try {
-            Eligibility();Verification();Lifecycle();LateResults();TooltipEligibility();MissedRounds();
+            Eligibility();ClosingFade();Verification();Lifecycle();LateResults();TooltipEligibility();MissedRounds();
             Console.WriteLine("Recovery history checks passed: "+passed);
             return 0;
         } catch(Exception ex) {Console.Error.WriteLine("FAIL "+ex.Message);return 1;}
     }
 }
 '@ | Set-Content -LiteralPath $spec -Encoding UTF8
-    & $compiler /nologo /platform:x64 /optimize+ /codepage:65001 "/out:$exe" $source $spec
+    & $compiler /nologo /platform:x64 /optimize+ /codepage:65001 "/out:$exe" $source $tracker $spec
     if ($LASTEXITCODE) { throw "Recovery history test compilation failed ($LASTEXITCODE)." }
     & $exe
     if ($LASTEXITCODE) { throw "Recovery history test failed ($LASTEXITCODE)." }

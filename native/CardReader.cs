@@ -31,6 +31,8 @@ namespace Tide
             return key<0 ? "技能强化" : "QWER"[key]+" "+PentakillNames[key];
         }
         private readonly Dictionary<string, string> titles = new Dictionary<string, string>();
+        private readonly Dictionary<string,string> markedTitles=new Dictionary<string,string>();
+        private readonly Dictionary<string,string> punctuationRivals=new Dictionary<string,string>();
         private readonly OcrEngine engine;
         private readonly Func<byte[],int,int,string[]> readText;
         private ulong[] fingerprints;
@@ -54,6 +56,13 @@ namespace Tide
                 if (IsPentakillId(pair.Key)) continue;
                 string key = Clean(pair.Value);
                 if (key.Length != 0) titles[key] = titles.ContainsKey(key) ? "" : pair.Key;
+            }
+            foreach(var title in titles){
+                string marked;
+                if(title.Value=="" || !titles.TryGetValue(title.Key+"!",out marked) || marked=="")continue;
+                markedTitles[title.Value]=marked;
+                punctuationRivals[title.Value]=marked;
+                punctuationRivals[marked]=title.Value;
             }
             for(int i=0;i<PentakillIds.Length;i++)titles[PentakillNames[i]]=PentakillIds[i];
             if (ocr != null) { readText=ocr; return; }
@@ -311,7 +320,7 @@ namespace Tide
             if(!NeedsIconCheck || previous==null || ids==null || ids.Length!=previous.Length ||
                strip==null || strip.Size!=IconBand(client).Size)return ids;
             if(icons==null)icons=new OfferIconReader(siteDirectory);
-            checkedSlots=icons.Verify(strip,client,previous,tentativeSlots);
+            checkedSlots=icons.Verify(strip,client,previous,tentativeSlots,punctuationRivals);
             checkedSize=client; checkedTitles=(string[])previous.Clone(); checkedTentative=tentativeSlots;
             NeedsIconCheck=false;
             return (string[])checkedSlots.Clone();
@@ -392,6 +401,14 @@ namespace Tide
                 else if(engine!=null && detected && found.Length==count &&
                         (tentativeSlots!=0 || found.Any(String.IsNullOrEmpty)))
                     RecoverTitles(band,client,found);
+                if(sheet!=null && tentativeSlots!=0){
+                    for(int slot=0;slot<found.Length;slot++){
+                        string marked;
+                        if((tentativeSlots&(1<<slot))!=0 && !String.IsNullOrEmpty(found[slot]) &&
+                           markedTitles.TryGetValue(found[slot],out marked) && EndsInExclamation(sheet,slot))
+                            found[slot]=found.Contains(marked) ? "" : marked;
+                    }
+                }
                 int matched = 0;
                 foreach (string id in found) if (!String.IsNullOrEmpty(id)) ++matched;
                 bool valid = matched >= 2 || (matched==1 && kept!=null && found.SequenceEqual(kept));
@@ -408,6 +425,38 @@ namespace Tide
                 Status = "Windows 中文文字识别暂时不可用";
                 return None;
             }
+        }
+
+        // OCR can reduce the final ! to a comma or omit it. In the normalized
+        // title, require a narrow isolated stem, a gap and a separate dot.
+        // This reading stays tentative until its own icon also matches.
+        private static bool EndsInExclamation(byte[] sheet,int slot)
+        {
+            int offset=slot*TileWidth*TileHeight;
+            int right=-1,left=-1;
+            bool[] rows=new bool[TileHeight];
+            for(int x=TileWidth-14;x>TileWidth/2;x--){
+                bool ink=false;
+                for(int y=TileHeight/2-20;y<=TileHeight/2+20;y++){
+                    if(sheet[offset+y*TileWidth+x]>=140)continue;
+                    ink=true;rows[y]=true;
+                }
+                if(!ink){
+                    if(right>=0 && left-x>=4)break;
+                    continue;
+                }
+                if(right<0)right=x;
+                left=x;
+                if(right-left>=9)return false;
+            }
+            if(left<0 || right==left)return false;
+            int start=Array.IndexOf(rows,true);
+            int gap=Array.IndexOf(rows,false,start);
+            if(gap-start<8 || gap-start>25)return false;
+            int dot=Array.IndexOf(rows,true,gap);
+            if(dot<gap+1 || dot>gap+9 || dot<TileHeight/2)return false;
+            int end=Array.IndexOf(rows,false,dot);
+            return end-dot<=8 && Array.IndexOf(rows,true,end)<0;
         }
 
         // Three panels may omit one of the four abilities. Any confirmed
@@ -482,7 +531,7 @@ namespace Tide
                 if(remaining<=0)break;
                 try{
                     string id;
-                    string key=Clean(readText(tile,1,remaining)[0]);
+                    string key=ReadKey(readText(tile,1,remaining)[0]);
                     if(!titles.TryGetValue(key,out id) || id.Length==0)continue;
                     if(kept!=null && Array.IndexOf(kept,id)>=0)continue;
                     if(!seen.Add(id)){tentativeSlots=0;return kept??None;}
@@ -567,7 +616,7 @@ namespace Tide
                     if(tile==null)continue;
                     int remaining=260-(int)elapsed.ElapsedMilliseconds;
                     if(remaining<=0)break;
-                    string key=Clean(ReadText(tile,1,remaining,width*zoom,height*zoom)[0]),id;
+                    string key=ReadKey(ReadText(tile,1,remaining,width*zoom,height*zoom)[0]),id;
                     if(!titles.TryGetValue(key,out id) || id=="" || IsPentakillId(id))continue;
                     if(!String.IsNullOrEmpty(ids[i])){
                         if(id!=ids[i])continue;
@@ -594,7 +643,7 @@ namespace Tide
             int exact = 0, longTitles = 0;
             for (int i = 0; i < count; ++i)
             {
-                string key = Clean(read[i]);
+                string key = ReadKey(read[i]);
                 if(key.Length>=7)longTitles |= 1<<i;
                 if (titles.TryGetValue(key, out ids[i])) {
                     // Windows OCR may omit a trailing exclamation mark. When
@@ -663,7 +712,7 @@ namespace Tide
                 if(remaining<=0)break;
                 try{
                     string id;
-                    string key=Clean(readText(tile,1,remaining)[0]);
+                    string key=ReadKey(readText(tile,1,remaining)[0]);
                     if(!titles.TryGetValue(key,out id) || id.Length==0)continue;
                     if(near){
                         // An exact second reading must agree with the unique
@@ -693,7 +742,19 @@ namespace Tide
             var text = new StringBuilder();
             foreach (char c in raw.Normalize(NormalizationForm.FormKC))
                 if (Char.IsLetterOrDigit(c) || c == '!') text.Append(Char.ToUpperInvariant(c));
-            return text.ToString();
+            return text.ToString().Replace('贈','赠');
+        }
+
+        // A card border sometimes reads as one leading "1". Preserve real
+        // numbered titles, short names and all internal/trailing digits.
+        private string ReadKey(string raw)
+        {
+            string key=Clean(raw);
+            if(!key.StartsWith("1",StringComparison.Ordinal) || titles.ContainsKey(key))return key;
+            string rest=key.Substring(1);
+            if(rest!="捐赠" && (rest.Length<4 || rest.Any(c=>c<'\u4e00' || c>'\u9fff')))return key;
+            string id;
+            return titles.TryGetValue(rest,out id) && id!="" ? rest : key;
         }
 
         // Very short titles and ambiguous near-matches must stay unidentified.
@@ -715,7 +776,8 @@ namespace Tide
                 if (best != null) return "";
                 best = item.Value;
             }
-            return best ?? "";
+            // Require an exact stem for the special punctuation-pair check.
+            return best==null || punctuationRivals.ContainsKey(best) ? "" : best;
         }
     }
 }

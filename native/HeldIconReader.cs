@@ -209,13 +209,15 @@ namespace Tide
             return contrast > area * minimum * minimum ? product / Math.Sqrt(contrast) : 0;
         }
 
-        private static bool ClearWinner(Icon icon, byte[] img, int offset, int width, int size, double score)
+        private static bool ClearWinner(Icon icon, byte[] img, int offset, int width, int size, double score, bool fixedSlot=false, bool clipped=false)
         {
-            if (!icon.Unique) return false;
+            // At a known slot, the native-size strokes can separate variants
+            // which look alike on the coarse grid. Exact copies still tie.
+            if (!icon.Unique && (!fixedSlot || score<.98)) return false;
             foreach (Icon other in icon.Similar)
             {
-                float[] alternative = Normalized(Resize(other.Alpha, size));
-                if (alternative != null && Correlation(img, offset, width, size, alternative) > score - .023) return false;
+                byte[] tile = Resize(other.Alpha, size);
+                if (SlotScore(img,offset,width,size,tile,clipped,30) > score - .023) return false;
             }
             return true;
         }
@@ -282,22 +284,110 @@ namespace Tide
             return count > 0 && count == (right - left + 1) * (bottom - top + 1);
         }
 
+        private static Point FirstSlot(Size game, int scale)
+        {
+            var area=Area(game);
+            double unit=game.Height/1080.0;
+            return new Point((int)Math.Round((game.Width/2.0-428*unit-area.X)/scale),
+                             (int)Math.Round((1002*unit-area.Y)/scale));
+        }
+        // The champion portrait overlaps the lower right edge of slot 3.
+        // Compare exactly the same visible pixels in the HUD and the atlas.
+        private static double SlotScore(byte[] frame, int start, int width, int side,
+                                        byte[] tile, bool clipped, int minimum)
+        {
+            int n=0;
+            double a=0,b=0,aa=0,bb=0,ab=0;
+            for(int y=0;y<side;++y,start+=width)
+            {
+                int limit=clipped ? Math.Min(side,side+side/20-y/4) : side;
+                if(clipped && y==side-1)break;
+                for(int x=0;x<limit;++x)
+                {
+                    int u=frame[start+x],v=tile[y*side+x];
+                    a+=u; b+=v; aa+=u*u; bb+=v*v; ab+=u*v; ++n;
+                }
+            }
+            double contrast=n*aa-a*a, power=n*bb-b*b;
+            if(contrast<=n*(double)n*minimum*minimum || power<=0)return 0;
+            return (n*ab-a*b)/Math.Sqrt(contrast*power);
+        }
+
+        // A previous pick can resemble a new one. Ignore only cells whose
+        // actual strokes stayed in place, even if the HUD got brighter.
+        private static int StableSlots(byte[] before,byte[] after,Size game,int scale,int width,int height)
+        {
+            Point first=FirstSlot(game,scale);
+            double unit=game.Height/(1080.0*scale);
+            int side=(int)Math.Round(41*unit),stable=0;
+            byte[] tile=new byte[side*side];
+            for(int slot=0;slot<6;++slot)
+            {
+                int x=first.X+(int)Math.Round(46*(slot%3)*unit)-side/2;
+                int y=first.Y+(int)Math.Round(46*(slot/3)*unit)-side/2;
+                if(x<0 || y<0 || x+side>width || y+side>height)continue;
+                int origin=y*width+x;
+                for(int row=0;row<side;++row)Array.Copy(before,origin+row*width,tile,row*side,side);
+                if(SlotScore(after,origin,width,side,tile,slot==2,18)>=.90)stable|=1<<slot;
+            }
+            return stable;
+        }
+
+        // Use the six anchored cells before trying the broad search for
+        // custom HUD layouts. Moving scenery outside the grid cannot veto
+        // a pick or exhaust the broad search's comparison budget here.
+        private static Hit FindInSlots(Icon icon,byte[] after,byte[] before,Size game,int scale,int width,int height,int skipMask)
+        {
+            Point first=FirstSlot(game,scale);
+            double unit=game.Height/(1080.0*scale);
+            int side=(int)Math.Round(41*unit),radius=Math.Max(1,(int)Math.Round(2*unit));
+            var hit=new Hit();
+            for(int s=side-1;s<=side+1;++s)
+            {
+                byte[] tile=Resize(icon.Alpha,s);
+                for(int slot=0;slot<6;++slot)
+                {
+                    if((skipMask & (1<<slot))!=0)continue;
+                    int left=first.X+(int)Math.Round(46*(slot%3)*unit)-s/2;
+                    int top=first.Y+(int)Math.Round(46*(slot/3)*unit)-s/2;
+                    if(left<radius || top<radius || left+s+radius>width || top+s+radius>height)continue;
+                    for(int y=top-radius;y<=top+radius;++y)
+                        for(int x=left-radius;x<=left+radius;++x)
+                        {
+                            int start=y*width+x;
+                            if(before!=null && SlotScore(before,start,width,s,tile,slot==2,11)>=.74)hit.Multiple=true;
+                            double score=SlotScore(after,start,width,s,tile,slot==2,30);
+                            if(score<.86)continue;
+                            if(hit.Score>=.86 && Separate(start,hit.Origin,width,s))hit.Multiple=true;
+                            if(score<=hit.Score)continue;
+                            hit.Score=score;hit.Origin=start;hit.Size=s;hit.Model=Normalized(tile);
+                        }
+                }
+            }
+            return hit;
+        }
+
         // Relax the old-frame test deliberately: dimming, moving or slightly
         // resizing a glyph already on screen must not turn it into a new pick.
-        private static Hit Find(Icon icon, byte[] pixels, int width, int height, int basis, ref int budget, byte[] current = null)
+        private static Hit Find(Icon icon, byte[] pixels, int width, int height, int basis, ref int budget, byte[] current = null, Point? grid = null)
         {
             bool old = current != null;
+            // The old glyph may have been offset or resized before the HUD
+            // reflowed. Check the whole grid plus a one-cell margin for it.
+            int pitch=(int)Math.Ceiling(46*basis/1080.0);
+            var bounds=grid.HasValue ? new Rectangle(grid.Value.X-pitch,grid.Value.Y-pitch,4*pitch,3*pitch)
+                                     : new Rectangle(0,0,width,height);
             int[] points = new int[width * height / 3];
             int n = 0, light = old ? 84 : 144, stroke = old ? 68 : 112;
             for (int i = 0; i < width * height; ++i)
-                if (pixels[i] >= light)
+                if (pixels[i] >= light && (!grid.HasValue || bounds.Contains(i%width,i/width)))
                 {
                     if (n == points.Length) return null;
                     points[n++] = i;
                 }
             var hit = new Hit();
             if (n < 5) return hit;
-            for (int size = Math.Max(15, basis / 55); size <= basis / 20 && size <= width; ++size)
+            for (int size = Math.Max(15, basis / (grid.HasValue ? 34 : 55)); size <= basis / 20 && size <= width; ++size)
             {
                 byte[] tile = Resize(icon.Alpha, size);
                 int[] p = Probes(tile, size, width);
@@ -317,13 +407,12 @@ namespace Tide
                     if (!Plausible(pixels,start,width,size,model,old)) continue;
                     if (--budget <= 0) return null;
                     double score = Correlation(pixels, start, width, size, model, old ? 11 : 30);
-                    // A dim glyph behind HUD clutter can have a weak old-frame
-                    // match. Veto a move if the same shape also faded there.
                     if (old && score >= .50 && score < .74 &&
                         (--budget <= 0 || Correlation(pixels, start, width, size, model, 11, current) >= .45))
                         return null;
                     if (old && score >= .74)
                     {
+                        if(grid.HasValue && Correlation(pixels,start,width,size,model,11,current)<.45)continue;
                         if (score < .86 && StaticPanel(pixels, current, start, width, size, pixels[points[i]])) continue;
                         hit.Score = score; return hit;
                     }
@@ -360,33 +449,46 @@ namespace Tide
             if (!Usable(after, length)) return null;
             string found = null;
             Hit winner = null;
-            // Small glyphs generate more near matches on busy HUDs. Keep this
-            // bounded, and run only after an offer closes.
             int budget = 16000;
-            // Estimate the opacity of bright strokes over the previous HUD.
-            // A stationary background behind a translucent icon then cancels out.
-            byte[] delta = new byte[length];
-            bool changed = false;
-            for (int i = 0; i < length; ++i)
+            int stable=StableSlots(before,after,gameSize,scale,width,height);
+            foreach(var item in choices)
             {
-                if (after[i] <= before[i]) continue;
-                delta[i] = (byte)((after[i] - before[i]) * 255 / (255 - before[i]));
-                changed = true;
+                Hit hit=FindInSlots(item.Value,after,before,gameSize,scale,width,height,stable);
+                if(hit.Score<.86)continue;
+                if(winner!=null || hit.Multiple || hit.Model==null)return null;
+                winner=hit; found=item.Key;
             }
-            if (!changed) return null;
-            foreach (var item in choices)
+            bool anchored=winner!=null && winner.Score>=.97;
+            if(!anchored)
             {
-                Hit hit = Find(item.Value, after, width, height, basis, ref budget);
-                if (hit == null || hit.Multiple) return null;
-                Hit added = Find(item.Value, delta, width, height, basis, ref budget);
-                if (added == null || added.Multiple) return null;
-                if (hit.Score >= .86 && added.Score >= .86 &&
-                    Separate(hit.Origin, added.Origin, width, added.Size)) return null;
-                if (added.Score > hit.Score) hit = added;
-                if (hit.Score < .86) continue;
-                if (winner != null || hit.Score < .945) return null;
-                winner = hit;
-                found = item.Key;
+                winner=null;found=null;
+                // Small glyphs generate more near matches on busy HUDs. Keep this
+                // bounded, and run only after an offer closes.
+                // Estimate the opacity of bright strokes over the previous HUD.
+                // A stationary background behind a translucent icon then cancels out.
+                byte[] delta = new byte[length];
+                bool changed = false;
+                for (int i = 0; i < length; ++i)
+                {
+                    if (after[i] <= before[i]) continue;
+                    delta[i] = (byte)((after[i] - before[i]) * 255 / (255 - before[i]));
+                    changed = true;
+                }
+                if (!changed) return null;
+                foreach (var item in choices)
+                {
+                    Hit hit = Find(item.Value, after, width, height, basis, ref budget);
+                    if (hit == null || hit.Multiple) return null;
+                    Hit added = Find(item.Value, delta, width, height, basis, ref budget);
+                    if (added == null || added.Multiple) return null;
+                    if (hit.Score >= .86 && added.Score >= .86 &&
+                        Separate(hit.Origin, added.Origin, width, added.Size)) return null;
+                    if (added.Score > hit.Score) hit = added;
+                    if (hit.Score < .86) continue;
+                    if (winner != null || hit.Score < .945) return null;
+                    winner = hit;
+                    found = item.Key;
+                }
             }
             if (winner == null) return null;
             Icon selected = choices[found];
@@ -396,10 +498,16 @@ namespace Tide
             foreach (string id in held ?? new string[0])
             {
                 Icon prior;
-                if (String.IsNullOrEmpty(id) || !icons.TryGetValue(id, out prior) ||
-                    Dot(selected.Feature, prior.Feature) >= .80) return null;
+                if (String.IsNullOrEmpty(id) || !icons.TryGetValue(id, out prior)) return null;
+                double similarity=Dot(selected.Feature,prior.Feature);
+                if(similarity<.80)continue;
+                // A lookalike must itself be accounted for in an unchanged
+                // cell. Identical glyphs still cannot disambiguate the pick.
+                if(!anchored || stable==0 || similarity>=.99 ||
+                   FindInSlots(prior,after,null,gameSize,scale,width,height,~stable).Score<.95)return null;
             }
-            Hit previous = Find(selected, before, width, height, basis, ref budget, after);
+            Point? grid=anchored ? (Point?)FirstSlot(gameSize,scale) : null;
+            Hit previous = Find(selected, before, width, height, basis, ref budget, after,grid);
             if (previous == null || previous.Score >= .74) return null;
             // Require new, bright strokes over a previously quiet patch. This
             // also vetoes a darkened version of the same icon at the same spot.
@@ -422,6 +530,7 @@ namespace Tide
         {
             internal string Id;
             internal int Side;
+            internal byte[] Tile;
             internal int[] Points;
             internal float[] Model;
         }
@@ -435,14 +544,15 @@ namespace Tide
             foreach (var pair in icons)
             {
                 Icon icon = pair.Value;
-                if (!icon.Unique || !icon.BrightStrokes) continue;
+                if (!icon.BrightStrokes || (!icon.Unique && icon.Similar.Exists(other =>
+                    Dot(icon.Feature,other.Feature)>=.99))) continue;
                 for (int s = side - 1; s <= side + 1; ++s)
                 {
                     byte[] tile = Resize(icon.Alpha, s);
                     int[] points = Probes(tile, s, width);
                     float[] model = Normalized(tile);
                     if (points != null && model != null)
-                        templates.Add(new SlotTemplate { Id = pair.Key, Side = s, Points = points, Model = model });
+                        templates.Add(new SlotTemplate { Id = pair.Key, Side = s, Points = points, Model = model, Tile = tile });
                 }
             }
             slotSide = side;
@@ -450,7 +560,7 @@ namespace Tide
             slotTemplates = templates;
         }
 
-        private string ReadSlot(byte[] image, int width, int cx, int cy, int radius)
+        private string ReadSlot(byte[] image, int width, int cx, int cy, int radius, bool clipped=false)
         {
             SlotTemplate best = null;
             int origin = 0;
@@ -468,14 +578,15 @@ namespace Tide
                             image[start + p[2]] < 112 || image[start + p[3]] < 112 ||
                             image[start + p[4]] < 112) continue;
                         if (!Plausible(image, start, width, s, template.Model, false)) continue;
-                        double value = Correlation(image, start, width, s, template.Model);
+                        double value = clipped ? SlotScore(image,start,width,s,template.Tile,true,30)
+                                               : Correlation(image, start, width, s, template.Model);
                         if (value <= score) continue;
                         best = template;
                         origin = start;
                         score = value;
                     }
             }
-            if (best == null || !ClearWinner(icons[best.Id], image, origin, width, best.Side, score)) return null;
+            if (best == null || !ClearWinner(icons[best.Id], image, origin, width, best.Side, score,true,clipped)) return null;
             return best.Id;
         }
 
@@ -492,12 +603,10 @@ namespace Tide
             int side = (int)Math.Round(41 * unit / scale);
             int radius = Math.Max(1, (int)Math.Round(2 * unit / scale));
             int pad = (side + 2) / 2 + radius + 1;
-            Rectangle area = Area(gameSize);
-            int x0 = (int)Math.Round(gameSize.Width / 2.0 - 428 * unit) - area.X;
-            int y0 = (int)Math.Round(1002 * unit) - area.Y;
+            Point first=FirstSlot(gameSize,1);
             int width = 2 * pad + (int)Math.Ceiling(92 * unit / scale);
             int height = 2 * pad + (int)Math.Ceiling(46 * unit / scale);
-            var box = new Rectangle(x0 - pad * scale, y0 - pad * scale, width * scale, height * scale);
+            var box = new Rectangle(first.X - pad * scale, first.Y - pad * scale, width * scale, height * scale);
             if (!new Rectangle(Point.Empty, crop.Size).Contains(box)) return result;
             byte[] image;
             using (var block = crop.Clone(box, PixelFormat.Format32bppArgb))
@@ -508,6 +617,7 @@ namespace Tide
                 int x = pad + (int)Math.Round((i % 3) * 46 * unit / scale);
                 int y = pad + (int)Math.Round((i / 3) * 46 * unit / scale);
                 result[i] = ReadSlot(image, width, x, y, radius);
+                if(i==2 && result[i]==null)result[i]=ReadSlot(image,width,x,y,radius,true);
             }
             // A repeated ID cannot establish which cell is trustworthy.
             for (int i = 0; i < result.Length; ++i)

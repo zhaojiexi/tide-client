@@ -15,7 +15,7 @@ class HeldSlots
     static Bitmap atlas;
     static int checks;
     static readonly string[] known = { "3078", "3262", "3018", "3132", "3071", "1004" };
-    static readonly string[] ambiguous = { "1379", "2043", "3039", "3081", "3170", "3171", "3172", "3173" };
+    static readonly string[] ambiguous = { "1379", "2043", "3039", "1038", "2083", "3170", "3171", "3172", "3173" };
 
     static void Check(bool ok, string message)
     {
@@ -95,6 +95,9 @@ class HeldSlots
         foreach (var id in ambiguous)
             using (var hud = Draw(screen, new[]{id}))
                 Check(reader.ReadSlots(hud, screen).All(String.IsNullOrEmpty), "shared glyph " + id + " at " + h);
+        if(h==1080)using(var hud=Draw(screen,new[]{"3081","2083"}))
+            Check(reader.ReadSlots(hud,screen).SequenceEqual(new[]{"3081",null,null,null,null,null}),
+                "separate close but distinct strokes, keep identical glyphs unresolved");
         var ids = cells.Keys.Where(k => k.StartsWith("augments/")).Select(k => k.Substring(9)).ToArray();
         int recognized = 0;
         for (int i = 0; i < ids.Length; i += 6)

@@ -115,6 +115,64 @@ class HeldIconDelta
                     Check(reader.MatchNew(after,game,cards,empty,before)==id,"confirmed gold card "+id);
                 }
         }
+        // Busy scenery changes outside the grid, then the portrait rim
+        // covers part of the third cell. Both picks need their own offer.
+        using(var bg=Canvas(game))
+        using(var second=Canvas(game))
+        {
+            var roi=HeldIconReader.Area(game);
+            int x=512-roi.X,y=982-roi.Y;
+            Stamp(bg,"3081",x,y,41);
+            Stamp(bg,"2083",427-roi.X,913-roi.Y,19,155);
+            Stamp(second,"3081",x,y,41);
+            Stamp(second,"2083",x+46,y,41);
+            var baseline=HeldIconReader.Baseline(bg,game);
+            var first=new[]{"3081"};
+            var cards=new[]{"2083","1068","1029"};
+            Check(reader.MatchNew(second,game,cards,first,baseline)=="2083","second cell over changing scenery");
+            Check(reader.MatchNew(second,game,new[]{"2083","1038","1029"},first,baseline)==null,"same glyph twice in offer");
+            var two=new[]{"3081","2083"};
+            var third=new[]{"1116","3131","1384"};
+            baseline=HeldIconReader.Baseline(second,game);
+            using(var after=(Bitmap)second.Clone())
+            {
+                for(int row=20;row<41;row++)
+                    Box(after,x+92+39-(row-20)/3,y+row,2+(row-20)/3,1,170);
+                Check(reader.MatchNew(after,game,third,two,baseline)==null,"portrait rim alone");
+                Stamp(after,"3131",x+92,y,41);
+                for(int row=20;row<41;row++)
+                    Box(after,x+92+39-(row-20)/3,y+row,2+(row-20)/3,1,170);
+                Check(reader.MatchNew(after,game,third,two,baseline)=="3131","third cell by portrait");
+                Check(reader.MatchNew(after,game,new[]{"1041","3131","1384"},two,baseline)==null,"identical third cell alternatives");
+                Check(reader.MatchNew(after,game,third,two,HeldIconReader.Baseline(after,game))==null,"unchanged third cell");
+            }
+            using(var missing=Canvas(game))
+            {
+                Stamp(missing,"3081",x,y,41);
+                var oneSlot=HeldIconReader.Baseline(missing,game);
+                Stamp(missing,"3131",x+92,y,41);
+                Check(reader.MatchNew(missing,game,third,two,oneSlot)==null,"unrelated steady slot cannot explain missing lookalike");
+                Check(reader.MatchNew(missing,game,third,first,oneSlot)=="3131","third cell without similar held glyph");
+            }
+            foreach(int shift in new[]{4,5,8,12,15,30})
+            using(var old=Canvas(game))
+            using(var moved=Canvas(game))
+            {
+                Stamp(old,"3018",x+shift,y,41);
+                Stamp(moved,"3018",x+46,y,41);
+                Check(reader.MatchNew(moved,game,offer,empty,HeldIconReader.Baseline(old,game))==null,
+                    "previously offset glyph moved into second cell "+shift);
+            }
+            foreach(string id in new[]{"3018","3081","3078","3262","2083","3131"})
+            using(var rim=Canvas(game))
+            {
+                Stamp(rim,id,x+92,y,41);
+                for(int row=20;row<41;row++)
+                    Box(rim,x+92+39-(row-20)/3,y+row,2+(row-20)/3,1,170);
+                string expected=id=="2083" || id=="3131" ? null : id;
+                Check(reader.ReadSlots(rim,game)[2]==expected,"independent third cell with portrait "+id);
+            }
+        }
         // A dim glyph over a bright HUD element can move when the HUD reflows.
         var small = new Size(1280, 720);
         using (var bg = Canvas(small))

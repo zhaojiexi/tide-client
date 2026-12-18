@@ -59,6 +59,79 @@ class OfferIcons
         }
         return img;
     }
+    static void DonationTitle(string root)
+    {
+        var size=new Size(1920,1080);
+        var cards=new[]{"1116","1384","3131"};
+        using(var band=Titles(size,cards))
+        using(var strip=Icons(size,cards))
+        using(var conflict=Icons(size,new[]{"1116","3018","3131"})){
+            foreach(string raw in new[]{"捐赠","捐贈","1捐贈","１ 捐 贈","1捐赠"}){
+                var probe=new CardReader(names,(sheet,count,timeout)=>{
+                    Check(count==3,"Normalized donation title unnecessarily retried");
+                    return new[]{names["1116"],raw,names["3131"]};
+                });
+                var found=probe.Read(band,size);
+                Check(found.SequenceEqual(cards) && probe.NeedsIconCheck,"Donation normalization failed "+raw);
+                Check(probe.VerifyIcons(strip,size,found,root).SequenceEqual(cards),"Matching donation icon rejected");
+                probe.ForgetOffer();
+                Check(probe.VerifyIcons(conflict,size,probe.Read(band,size),root)[1]=="","Donation bypassed conflicting icon");
+            }
+            foreach(string raw in new[]{"2捐贈","11捐贈","捐贈1","1大腕","1力量","贈"}){
+                var probe=new CardReader(names,(sheet,count,timeout)=>count==1 ?
+                    new[]{""} : new[]{names["1116"],raw,names["3131"]});
+                Check(probe.Read(band,size).SequenceEqual(new[]{"1116","","3131"}),"Overbroad title correction "+raw);
+            }
+        }
+        Console.WriteLine("PASS donation title normalization, leading stroke and icon veto");
+    }
+    static void ExclamationTitles(string root)
+    {
+        // Draw at Stack's native scale. The OCR transcript is deliberately
+        // identical for both titles, so only the strokes and icon can decide.
+        var size=new Size(2844,1600);
+        var cards=new[]{"3116","1038","3004"};
+        var plain=new[]{"3116","1038","1322"};
+        var unverified=new[]{"3116","1038",""};
+        var rect=CardReader.Band(size);
+        int cx=CardReader.Anchors(size,3)[2].X-rect.Left,cy=rect.Height/2;
+        using(var marked=Icons(size,cards))
+        using(var normal=Icons(size,plain))
+        using(var blank=new Bitmap(marked.Width,marked.Height)){
+            using(var g=Graphics.FromImage(blank))g.Clear(Color.Black);
+            foreach(bool exclamation in new[]{true,false})
+            using(var band=Titles(size,unverified)){
+                using(var g=Graphics.FromImage(band))
+                using(var font=new Font("Microsoft YaHei",29,FontStyle.Bold,GraphicsUnit.Pixel))
+                using(var fmt=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center}){
+                    g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
+                    g.DrawString(names["1322"],font,Brushes.Ivory,cx-(exclamation?8:0),cy,fmt);
+                    if(exclamation){
+                        g.FillRectangle(Brushes.White,cx+59,cy-7,3,14);
+                        g.FillRectangle(Brushes.White,cx+59,cy+11,3,3);
+                    }
+                }
+                foreach(string text in new[]{"罪恶快感","罪恶快感'","1罪恶快感，"}){
+                    var probe=new CardReader(names,(sheet,count,timeout)=>count==1 ?
+                        new[]{text} : new[]{"1"+names["3116"],"1"+names["1038"],text});
+                    Func<Bitmap,string[]> scan=strip=>{
+                        probe.ForgetOffer();
+                        var found=probe.Read(band,size);
+                        Check(found.SequenceEqual(unverified) && probe.NeedsIconCheck,"Ambiguous title escaped before icon verification");
+                        return probe.VerifyIcons(strip,size,found,root);
+                    };
+                    Check(scan(blank).SequenceEqual(unverified),"Blank icon resolved ambiguous punctuation");
+                    if(exclamation){
+                        Check(scan(normal).SequenceEqual(unverified),"1322 icon accepted a visible exclamation");
+                        Check(scan(marked).SequenceEqual(cards),"Failed to recover 3004 from missing OCR punctuation");
+                    }else{
+                        Check(scan(normal).SequenceEqual(plain),"Plain 1322 failed despite matching title and icon");
+                    }
+                }
+            }
+        }
+        Console.WriteLine("PASS shared-art 1322 / 3004 title punctuation and icon confirmation");
+    }
     static void TaggedTitles(string root,Size size)
     {
         var cards=new[]{"3071","1151","3263"};
@@ -420,6 +493,8 @@ class OfferIcons
         // 大腕 and 王冠之重 have distinctive outlines. 命运之武器 shares
         // its central symbol with multiple cards in the bundled atlas.
         string[] ids={"3018","3132","3081"};
+        DonationTitle(root);
+        ExclamationTitles(root);
         FailedOfferRetry(root);
         SmallTitleRetry(root);
         foreach(int height in new[]{720,1080,1440}){

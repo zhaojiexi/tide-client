@@ -14,6 +14,8 @@ namespace Tide
         private readonly HashSet<string> removed = new HashSet<string>();
         private readonly Dictionary<string,long> offeredAt = new Dictionary<string,long>();
         private string[] open, partial;
+        private long lastFull;
+        private bool fadeEligible;
         private int remaining;
         private long next, deadline, nextHover;
         internal int Generation { get; private set; }
@@ -24,7 +26,7 @@ namespace Tide
             remaining = 0;
             previous.Clear();
         }
-        internal void Cancel() { Stop(); open = partial = null; }
+        internal void Cancel() { Stop(); open = partial = null; fadeEligible = false; }
         // Losing focus or rescanning is not a pick. Retain IDs only, discard
         // all observations and require fresh evidence after returning.
         internal void Suspend(string[] held)
@@ -40,6 +42,7 @@ namespace Tide
                 closed.Add(open);
             }
             open = partial = null;
+            fadeEligible = false;
         }
         internal void DiscardOffers()
         {
@@ -82,10 +85,23 @@ namespace Tide
             held = held ?? Empty;
             if (misses == 2)
             {
+                // Allow the ordinary two-miss debounce, but not an old fragment
+                // which survived a long gap between reads.
+                if (fadeEligible && partial != null && now - lastFull > 1600) open = null;
                 Archive(held);
                 return;
             }
             if (misses != 0 || stable == null) return;
+            // A settled offer can lose titles while it closes. Keep the full
+            // group only during a short, strictly shrinking same-slot fade.
+            // A repeated partial layout takes the normal reroll path below.
+            if (fadeEligible && now - lastFull <= 800 && HeldTracker.Fading(open, stable) &&
+                (partial == null || FurtherFade(partial, stable)))
+            {
+                partial = (string[])stable.Clone();
+                return;
+            }
+            fadeEligible = false;
             // Partial offers get an additional identical observation, including
             // the empty positions. One fading/reroll frame cannot create a group.
             var ids = stable.Where(id => !String.IsNullOrEmpty(id)).ToArray();
@@ -100,7 +116,12 @@ namespace Tide
                     return;
                 }
             }
-            else partial = null;
+            else
+            {
+                fadeEligible = partial == null && open != null && open.SequenceEqual(ids) && now - lastFull <= 800;
+                lastFull = now;
+                partial = null;
+            }
             if (open != null && open.SequenceEqual(ids)) return;
             open = null;
             closed.RemoveAll(group => group.Any(ids.Contains));
@@ -111,6 +132,17 @@ namespace Tide
             }
             if (closed.Count > 0 && open != null) Trigger(now, true);
             else Stop();
+        }
+        private static bool FurtherFade(string[] prior, string[] slots)
+        {
+            bool lost = false;
+            for (int i = 0; i < slots.Length; i++)
+            {
+                if (String.IsNullOrEmpty(prior[i])) {
+                    if (!String.IsNullOrEmpty(slots[i])) return false;
+                } else if (String.IsNullOrEmpty(slots[i])) lost = true;
+            }
+            return lost;
         }
         internal void Trigger(long now, bool manual)
         {

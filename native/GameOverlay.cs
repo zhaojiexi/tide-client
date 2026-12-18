@@ -540,6 +540,7 @@ namespace Tide
                             } catch(OperationCanceledException){throw;}
                               catch(Exception ex){Program.SmokeLog("Offer icons: "+ex.GetType().Name);}
                         }
+                        if(offer.Length>0 && offer.All(String.IsNullOrEmpty))offer=new string[0];
                         if(checkTip && offer.Length==0){
                             try{
                                 if(heldReader==null)heldReader=new HeldIconReader(Program.SiteDirectory);
@@ -549,7 +550,7 @@ namespace Tide
                             } catch(OperationCanceledException){throw;}
                               catch(Exception ex){Program.SmokeLog("Held title: "+ex.GetType().Name);}
                         }
-                        if(verify && offer.Length>0 && (beforeIds==null || !beforeIds.SequenceEqual(offer)) &&
+                        if(verify && offer.Length>0 && (before==null || beforeIds==null || !beforeIds.SequenceEqual(offer)) &&
                            !(before!=null && HeldTracker.Fading(beforeIds,offer))){
                             beforeIds=(string[])offer.Clone();before=null;
                             if(offer.Length>=3 && offer.All(id=>!String.IsNullOrEmpty(id)) && !offer.Any(held.Contains)){
@@ -641,6 +642,10 @@ namespace Tide
             }
             catch(Exception ex){
                 if(disposed || token!=epoch)return;
+                if(mode==2 && game==window && ex is OperationCanceledException){
+                    recovery.Suspend(opt.held);
+                    foreground=IntPtr.Zero;
+                }
                 ClearLabels();HideAll();nextScan=clock.ElapsedMilliseconds+1800;
                 if(!(ex is OperationCanceledException))Status("未读到有效画面，请使用无边框或窗口模式");
                 Program.SmokeLog("Reader: "+ex.GetType().Name);

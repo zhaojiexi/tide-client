@@ -106,7 +106,7 @@ namespace Tide
             return 1-distance*.5f;
         }
 
-        private bool Accept(Bitmap strip,Size size,int center,string title,bool approximate)
+        private bool Accept(Bitmap strip,Size size,int center,string title,bool approximate,string rival)
         {
             int h=size.Height, half=(int)Math.Ceiling(h*.074);
             if(center<half || center+half>strip.Width)return !approximate;
@@ -129,27 +129,36 @@ namespace Tide
                     }
                 }
             }
-            float best=0, second=0, expected=0;string id=null;
+            float best=0, second=0, expected=0, other=-1;string id=null;
             for(int i=0;i<peaks.Length;i++){
                 if(glyphs[i].Id==title)expected=peaks[i];
+                if(glyphs[i].Id==rival)other=peaks[i];
                 if(peaks[i]>best){second=best;best=peaks[i];id=glyphs[i].Id;}
                 else second=Math.Max(second,peaks[i]);
             }
             // Some icons differ only in their faint outer ring. Require a
             // unique winner AND a much larger gap to the named icon before
             // rejecting exact text. Never distinguish identical artwork.
+            // Exact homonyms distinguished only by punctuation can each
+            // share artwork with unrelated titles. Require a top-scoring
+            // icon and a clear lead over the other spelling, even on a tie.
+            if(approximate && rival!=null)
+                return other>=0 && expected>=.82f && expected>=best-.001f && expected-other>=.075f;
             if(approximate)return id==title && best>=.90f && best-second>=.03f;
             return id==title || best<.92f || best-second<.025f || best-expected<.10f;
         }
 
-        internal string[] Verify(Bitmap strip,Size size,string[] titles,int approximate)
+        internal string[] Verify(Bitmap strip,Size size,string[] titles,int approximate,Dictionary<string,string> rivals=null)
         {
             var slots=(string[])titles.Clone();
             int left=CardReader.IconBand(size).Left;
             Point[] anchors=CardReader.Anchors(size,slots.Length);
-            for(int i=0;i<slots.Length;i++)
-                if(!String.IsNullOrEmpty(slots[i]) && !Accept(strip,size,anchors[i].X-left,slots[i],(approximate&(1<<i))!=0))
-                    slots[i]="";
+            for(int i=0;i<slots.Length;i++){
+                if(String.IsNullOrEmpty(slots[i]))continue;
+                string rival=null;
+                if(rivals!=null)rivals.TryGetValue(slots[i],out rival);
+                if(!Accept(strip,size,anchors[i].X-left,slots[i],(approximate&(1<<i))!=0,rival))slots[i]="";
+            }
             return slots;
         }
     }
