@@ -3,6 +3,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import logging
 import os
 import re
 import sys
@@ -30,6 +31,16 @@ def safe_failure(error):
              "UserSuspend", "RequestExpired", "InvalidDigest", "BadDigest")
     if type(status) is int:
         return f"HTTP {status} " + (code if code in known else "CosServiceError")
+    if type(error).__name__ == "CosClientError":
+        message = str(error).lower()
+        for marker, reason in (("write operation timed out", "write timeout"),
+                               ("read timed out", "read timeout"),
+                               ("connect timeout", "connection timeout"),
+                               ("timed out", "network timeout"),
+                               ("connection reset", "connection reset"),
+                               ("sslerror", "TLS error")):
+            if marker in message:
+                return "CosClientError: " + reason
     return str(error) if type(error) in (ValueError, RuntimeError) else type(error).__name__
 
 
@@ -63,8 +74,11 @@ class Cos:
         key = os.environ.get("TIDE_COS_SECRET_KEY", "").strip()
         if not sid or not key:
             raise RuntimeError("Set both repository Actions secrets before publishing")
+        # Large PUTs from hosted runners may take longer than the SDK's 30 s.
+        # Give a transfer time to finish and bound the total retry budget.
+        logging.getLogger("qcloud_cos").setLevel(logging.CRITICAL)
         self.client = CosS3Client(CosConfig(SecretId=sid, SecretKey=key, Region=region,
-                                            Scheme="https", AllowRedirects=False, Timeout=30))
+                                            Scheme="https", AllowRedirects=False, Timeout=90), retry=1)
 
     def current(self, key):
         from qcloud_cos.cos_exception import CosServiceError
@@ -89,8 +103,9 @@ class Cos:
             content["ContentEncoding"] = "gzip"
         if key == "Tide.zip":
             content.update(ContentType="application/zip", ContentDisposition='attachment; filename="Tide.zip"')
-        print("Uploading", PREFIX + key, flush=True)
+        print("Uploading", PREFIX + key, len(body), "bytes", flush=True)
         self.client.put_object(Bucket=self.name, Key=PREFIX + key, Body=body, EnableMD5=True, **content)
+        print("Checking public download", PREFIX + key, flush=True)
         # Check unauthenticated access, not just the publisher's permissions.
         # Only read the first byte of large files to avoid recurring egress.
         small = key in {DATA, RELEASE}
@@ -178,6 +193,11 @@ def publish_release(store, release, repair=False):
                 print("Client already current", release.version)
                 return
     exe, archive = release.download()
+    # A small, versioned checksum file confirms write and anonymous read
+    # access before uploading the large Windows artifacts. Publish pointers last.
+    checksums = (f"{release.sha256}  {EXE}\n"
+                 f"{hashlib.sha256(archive).hexdigest()}  Tide.zip\n").encode("ascii")
+    store.put(f"releases/v{release.version}/SHA256SUMS.txt", checksums)
     store.put(f"releases/v{release.version}/{EXE}", exe)
     store.put("Tide.zip", archive)
     store.put(RELEASE, release.manifest)
@@ -208,8 +228,8 @@ def main():
     from cos_release import fetch_release
     store = Cos(host)
     failed = False
-    for name, task in (("statistics", lambda: publish_data(store, args.data, args.repair)),
-                       ("client", lambda: publish_release(store, fetch_release(ROOT), args.repair))):
+    for name, task in (("client", lambda: publish_release(store, fetch_release(ROOT), args.repair)),
+                       ("statistics", lambda: publish_data(store, args.data, args.repair))):
         try:
             task()
         except Exception as exc:

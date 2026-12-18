@@ -53,6 +53,9 @@ class PublishTests(unittest.TestCase):
         error.get_error_code.return_value = "unknown-secret-header"
         self.assertEqual(pub.safe_failure(error), "HTTP 403 CosServiceError")
         self.assertEqual(pub.safe_failure(OSError("private-url")), "OSError")
+        client_error = type("CosClientError", (Exception,), {})
+        self.assertEqual(pub.safe_failure(client_error("private-url: The write operation timed out")),
+                         "CosClientError: write timeout")
 
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory()))
@@ -115,14 +118,17 @@ class PublishTests(unittest.TestCase):
         pub.publish_release(store, None)
         self.assertEqual(store.writes, [])
         pub.publish_release(store, release)
+        checks = (f"{info['sha256']}  TideMayhem-win-x64.exe\n"
+                  f"{hashlib.sha256(archive).hexdigest()}  Tide.zip\n").encode("ascii")
         self.assertEqual(store.writes, [
+            ("releases/v0.1.10/SHA256SUMS.txt", checks, False),
             ("releases/v0.1.10/TideMayhem-win-x64.exe", exe, False),
             ("Tide.zip", archive, False),
             ("releases/tide-update.json", release.manifest, False),
         ])
         pub.publish_release(store, release)
         release.download.assert_called_once_with()
-        for fail in (store.writes[0][0], "Tide.zip"):
+        for fail in (store.writes[0][0], store.writes[1][0], "Tide.zip"):
             with self.subTest(fail=fail):
                 broken = FakeStore({pub.RELEASE: old}, fail=fail)
                 with self.assertRaises(OSError):
