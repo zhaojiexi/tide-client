@@ -44,6 +44,16 @@ def fixture(directory, seq):
 
 
 class PublishTests(unittest.TestCase):
+    def test_log_only_known_service_codes(self):
+        error = Mock()
+        error.get_status_code.return_value = 403
+        for code in ("AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch"):
+            error.get_error_code.return_value = code
+            self.assertEqual(pub.safe_failure(error), "HTTP 403 " + code)
+        error.get_error_code.return_value = "unknown-secret-header"
+        self.assertEqual(pub.safe_failure(error), "HTTP 403 CosServiceError")
+        self.assertEqual(pub.safe_failure(OSError("private-url")), "OSError")
+
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.object(pub, "ROOT", root))

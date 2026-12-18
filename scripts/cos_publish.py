@@ -19,6 +19,20 @@ RELEASE = "releases/tide-update.json"
 EXE = "TideMayhem-win-x64.exe"
 
 
+def safe_failure(error):
+    # A service exception may include request headers and signed URLs. Only
+    # expose documented fixed codes, never its message, headers or arguments.
+    status = getattr(error, "get_status_code", lambda: None)()
+    code = getattr(error, "get_error_code", lambda: None)()
+    known = ("AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch",
+             "InvalidSecurity", "NoSuchBucket", "NoSuchKey", "RequestTimeTooSkewed",
+             "ExpiredToken", "InvalidToken", "InvalidArgument", "FileAlreadyExists",
+             "UserSuspend", "RequestExpired", "InvalidDigest", "BadDigest")
+    if type(status) is int:
+        return f"HTTP {status} " + (code if code in known else "CosServiceError")
+    return str(error) if type(error) in (ValueError, RuntimeError) else type(error).__name__
+
+
 def bucket(host):
     match = HOST.fullmatch(host)
     if not match or len(host) > 128 or len(match[1]) > 63:
@@ -54,6 +68,7 @@ class Cos:
 
     def current(self, key):
         from qcloud_cos.cos_exception import CosServiceError
+        print("Checking", PREFIX + key, flush=True)
         try:
             obj = self.client.get_object(Bucket=self.name, Key=PREFIX + key)
         except CosServiceError as error:
@@ -74,6 +89,7 @@ class Cos:
             content["ContentEncoding"] = "gzip"
         if key == "Tide.zip":
             content.update(ContentType="application/zip", ContentDisposition='attachment; filename="Tide.zip"')
+        print("Uploading", PREFIX + key, flush=True)
         self.client.put_object(Bucket=self.name, Key=PREFIX + key, Body=body, EnableMD5=True, **content)
         # Check unauthenticated access, not just the publisher's permissions.
         # Only read the first byte of large files to avoid recurring egress.
@@ -197,11 +213,7 @@ def main():
         try:
             task()
         except Exception as exc:
-            # Do not include SDK exception text: it may contain signed headers.
-            status = getattr(exc, "get_status_code", lambda: None)()
-            label = f" HTTP {status}" if type(status) is int else ""
-            detail = str(exc) if type(exc) in (ValueError, RuntimeError) else type(exc).__name__
-            print(f"::error::COS {name} failed{label}: {detail}", file=sys.stderr)
+            print(f"::error::COS {name} failed: {safe_failure(exc)}", file=sys.stderr)
             failed = True
     if failed:
         sys.exit(1)
