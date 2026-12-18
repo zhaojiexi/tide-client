@@ -124,6 +124,34 @@ class OfferIcons
                 }
             }
         }
+        // Rotate a short title and the shared weapon glyph through all four
+        // slots. Different Windows OCR versions may abstain on different text.
+        // Count those separately from misidentification and layout failures.
+        if(!reader.Status.Contains("安装") && !reader.Status.Contains("无法启动")){
+            string[] set={"3018","3132","3081","1058"};
+            int correct=0, blankSlots=0;
+            foreach(int height in new[]{720,1080,1440}){
+                var size=new Size(height*16/9,height);
+                for(int shift=0;shift<4;shift++){
+                    var cards=set.Skip(shift).Concat(set.Take(shift)).ToArray();
+                    reader.ForgetOffer();
+                    using(var band=Titles(size,cards))
+                    using(var strip=Icons(size,cards)){
+                        var result=reader.VerifyIcons(strip,size,reader.Read(band,size),root);
+                        Console.WriteLine("Four cards {0}p expected [{1}] read [{2}]",height,String.Join(",",cards),String.Join(",",result));
+                        Check(result.Length==4,"Four-card layout was not detected");
+                        for(int i=0;i<4;i++){
+                            if(String.IsNullOrEmpty(result[i])){blankSlots++;continue;}
+                            Check(result[i]==cards[i],"Wrong ID on a four-card offer");
+                            correct++;
+                        }
+                        Check(result.Count(id=>!String.IsNullOrEmpty(id))>=2,"Not enough titles to show an offer");
+                        Check(reader.Read(band,size).SequenceEqual(result),"Unstable four-card observations");
+                    }
+                }
+            }
+            Console.WriteLine("Four cards: correct={0}, blank={1}, wrong=0",correct,blankSlots);
+        }
         atlas.Dispose();
         Console.WriteLine("Offer cross-check passed");
         return 0;
