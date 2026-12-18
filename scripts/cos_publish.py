@@ -29,7 +29,10 @@ def safe_failure(error):
     known = ("AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch",
              "InvalidSecurity", "NoSuchBucket", "NoSuchKey", "RequestTimeTooSkewed",
              "ExpiredToken", "InvalidToken", "InvalidArgument", "FileAlreadyExists",
-             "UserSuspend", "RequestExpired", "InvalidDigest", "BadDigest")
+             "UserSuspend", "RequestExpired", "InvalidDigest", "BadDigest",
+             "RequestTimeout", "IncompleteBody", "InvalidPart", "InvalidPartOrder",
+             "NoSuchUpload", "EntityTooSmall", "EntityTooLarge", "InvalidContentLength",
+             "InvalidRequest", "InvalidURI", "MalformedXML", "InvalidHeader", "SlowDown")
     if type(status) is int:
         return f"HTTP {status} " + (code if code in known else "CosServiceError")
     if type(error).__name__ == "CosClientError":
@@ -61,8 +64,12 @@ def policies(host):
               "principal": {"qcs": ["qcs::cam::anyone:anyone"]}}
     publisher = {"effect": "allow", "action": ["name/cos:GetObject", "name/cos:PutObject"],
                  "resource": [resource]}
+    multipart = dict(publisher, action=publisher["action"] + [
+        "name/cos:InitiateMultipartUpload", "name/cos:UploadPart",
+        "name/cos:CompleteMultipartUpload", "name/cos:AbortMultipartUpload"])
     return {name: {"version": "2.0", "statement": [rule]}
-            for name, rule in (("bucket-read", public), ("cam-publish", publisher))}
+            for name, rule in (("bucket-read", public), ("cam-publish", publisher),
+                               ("cam-publish-multipart", multipart))}
 
 
 class Cos:
@@ -78,7 +85,7 @@ class Cos:
         # Give a transfer time to finish and bound the total retry budget.
         logging.getLogger("qcloud_cos").setLevel(logging.CRITICAL)
         self.client = CosS3Client(CosConfig(SecretId=sid, SecretKey=key, Region=region,
-                                            Scheme="https", AllowRedirects=False, Timeout=90), retry=1)
+                                            Scheme="https", AllowRedirects=False, Timeout=210), retry=1)
 
     def current(self, key):
         from qcloud_cos.cos_exception import CosServiceError
@@ -104,10 +111,18 @@ class Cos:
         if key == "Tide.zip":
             content.update(ContentType="application/zip", ContentDisposition='attachment; filename="Tide.zip"')
         print("Uploading", PREFIX + key, len(body), "bytes", flush=True)
-        # Stream a seekable body so a long, progressing upload isn't treated
-        # as one stalled socket write. The SDK can rewind it on a retry.
-        with BytesIO(body) as stream:
-            self.client.put_object(Bucket=self.name, Key=PREFIX + key, Body=stream, EnableMD5=True, **content)
+        if len(body) >= 2 * 1024 * 1024:
+            from cos_parts import upload_parts
+            from qcloud_cos.cos_exception import CosServiceError
+            try:
+                upload_parts(self.client, self.name, PREFIX + key, body, content)
+            except CosServiceError as error:
+                if error.get_status_code() != 403 or error.get_error_code() != "AccessDenied":
+                    raise
+                print("Multipart permission missing, using standard PutObject", flush=True)
+                self._single(key, body, content)
+        else:
+            self._single(key, body, content)
         print("Checking public download", PREFIX + key, flush=True)
         # Check unauthenticated access, not just the publisher's permissions.
         # Only read the first byte of large files to avoid recurring egress.
@@ -126,6 +141,10 @@ class Cos:
                 if not ok:
                     raise RuntimeError(f"Public download check failed for {key} (HTTP {resp.status})")
         print("Verified", key, len(body), "bytes")
+
+    def _single(self, key, body, content):
+        with BytesIO(body) as stream:
+            self.client.put_object(Bucket=self.name, Key=PREFIX + key, Body=stream, EnableMD5=True, **content)
 
 
 def rank(doc):

@@ -46,6 +46,19 @@ class Transport(unittest.TestCase):
             self.assertEqual(headers["Content-Type"], "application/zip")
             self.assertIn("attachment", headers["Content-Disposition"])
 
+    def test_large_zip_uses_parts_and_checks_public_download(self):
+        body = b"a" * (2 * 1024 * 1024)
+        with patch("cos_parts.upload_parts") as upload, patch.object(pub, "HTTPSConnection") as connect:
+            resp = connect.return_value.getresponse.return_value.__enter__.return_value
+            resp.status, resp.read.return_value = 206, body[:1]
+            resp.getheader.return_value = f"bytes 0-0/{len(body)}"
+            self.store.put("Tide.zip", body)
+            self.assertEqual(upload.call_args.args[1:4], (self.store.name, "tide/Tide.zip", body))
+            self.assertEqual(upload.call_args.args[4]["ContentType"], "application/zip")
+            resp.status = 403
+            with self.assertRaisesRegex(RuntimeError, "403"):
+                self.store.put("Tide.zip", body)
+
 
 if __name__ == "__main__":
     unittest.main()

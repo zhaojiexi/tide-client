@@ -5,8 +5,8 @@
 ## 首次配置
 
 1. 在 [COS 控制台](https://console.cloud.tencent.com/cos/bucket) 创建私有读写的标准存储桶。只需单 AZ，不要求自定义域名或 CDN。把默认域名写入根目录 `cos-domain.txt`，仅保留主机名。客户端构建和同步程序共用该配置。更换桶后要重新发布客户端。
-2. 在存储桶的「权限管理」→「Policy 权限设置」→「图形设置」点击「添加策略」。选择「所有用户（可匿名访问）」→「指定目录」→「只读对象（不含列出对象列表）」。下一步选择允许，确认目录为 `tide/*`，操作只保留 `GetObject`，条件留空。保持桶级私有读写。也可以在仓库根目录运行 `python scripts/cos_publish.py --policies bin/cos` 生成两份策略。使用 JSON 时，`bucket-read.json` 中的规则用于桶策略，请保留已有的其他规则。不要给匿名用户授权上传、删除或列举文件。详见[腾讯云图形化配置](https://cloud.tencent.com/document/product/436/18031)。
-3. 在 [CAM 策略](https://console.cloud.tencent.com/cam/policy) 按策略语法新建 `TideCosPublish`，使用 `cam-publish.json`。创建仅编程访问的子用户，只关联此策略。该子用户只需读取和上传 `tide/*` 下的对象。不要使用主账号密钥。
+2. 在存储桶的「权限管理」→「Policy 权限设置」→「图形设置」点击「添加策略」。选择「所有用户（可匿名访问）」→「指定目录」→「只读对象（不含列出对象列表）」。下一步选择允许，确认目录为 `tide/*`，操作只需 `GetObject`，条件留空。保持桶级私有读写。也可以在仓库根目录运行 `python scripts/cos_publish.py --policies bin/cos` 生成策略文件。使用 JSON 时，`bucket-read.json` 中的规则用于桶策略，请保留已有的其他规则。不要给匿名用户授权上传、删除或列举文件。详见[腾讯云图形化配置](https://cloud.tencent.com/document/product/436/18031)。
+3. 在 [CAM 策略](https://console.cloud.tencent.com/cam/policy) 新建 `TideCosPublish`，只关联到仅编程访问的发布子用户。使用 `cam-publish-multipart.json` 可在 `tide/*` 下读写对象并管理分块上传任务。程序包按 1 MiB 分块并行传输，失败时尝试中止未完成的任务。基础策略 `cam-publish.json` 只允许读写对象，缺少分块权限时会退回普通上传，慢速网络下可能超时。两份 CAM 策略任选其一，都不能作为匿名下载规则。不要使用主账号密钥。
 4. 在 [客户端仓库的 Actions Secrets](https://github.com/zhaojiexi/tide-client/settings/secrets/actions) 添加 `TIDE_COS_SECRET_ID` 和 `TIDE_COS_SECRET_KEY`，分别保存该子用户的 SecretId、SecretKey。不得将值写入工作流、配置文件、日志或聊天。数据仓库无须二次配置。
 5. 在 [Sync Tencent COS](https://github.com/zhaojiexi/tide-client/actions/workflows/cos.yml) 选择 main，点击 Run workflow。首次执行不勾选 repair。缺少任一密钥时任务只会显示跳过提示，请查看日志内的 Verified 记录。
 

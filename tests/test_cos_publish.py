@@ -143,7 +143,10 @@ class PublishTests(unittest.TestCase):
         host = "fixture-1234567890.cos.ap-shanghai.myqcloud.com"
         policies = pub.policies(host)
         for name, actions in (("bucket-read", ["name/cos:GetObject"]),
-                              ("cam-publish", ["name/cos:GetObject", "name/cos:PutObject"])):
+                              ("cam-publish", ["name/cos:GetObject", "name/cos:PutObject"]),
+                              ("cam-publish-multipart", ["name/cos:GetObject", "name/cos:PutObject",
+                               "name/cos:InitiateMultipartUpload", "name/cos:UploadPart",
+                               "name/cos:CompleteMultipartUpload", "name/cos:AbortMultipartUpload"])):
             rule, = policies[name]["statement"]
             target = "qcs::cos:ap-shanghai:uid/1234567890:fixture-1234567890/tide/*"
             self.assertEqual("principal" in rule, name == "bucket-read")
