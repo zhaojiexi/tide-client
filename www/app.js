@@ -11,7 +11,7 @@ const state = {
   autoUpdate: localStorage.getItem('autoUpdate') !== 'false',
   itemSort: 'games', pairSort: 'games', buildStyle:'', buildPage:'routes'
 };
-const settings = { version: '0.1.0', source: '', status: 'ready', message: '' };
+const settings = { version: '0.1.1', source: '', status: 'ready', message: '' };
 const labels = { all:'全部', prismatic:'棱彩', gold:'金色', silver:'银色' };
 const rounds = ['综合','第一轮','第二轮','第三轮','第四轮'];
 let data;
@@ -322,9 +322,9 @@ function showSettings() {
     <p id="status-text" role="status"></p>
     <label class="checkline"><input type="checkbox" id="auto-update" ${state.autoUpdate?'checked':''}>启动时检查数据更新</label>
     <label class="source-label" for="source">数据仓库地址</label>
-    <div class="source-control"><input id="source" type="url" spellcheck="false" autocomplete="off" value="${escapeText(settings.source)}" placeholder="https://jihulab.com/用户名/tide-data">
+    <div class="source-control"><input id="source" type="url" spellcheck="false" autocomplete="off" value="${escapeText(settings.source)}" placeholder="https://github.com/zhaojiexi/tide-data">
       <button class="primary" ${action('save-source')}>保存</button></div>
-    <p>支持极狐 GitLab、GitLab 和 GitHub 的公开项目，读取 main 分支的 data 目录。留空使用内置数据。</p>
+    <p>GitHub 公开仓库支持 jsDelivr 备用下载，也可填写 GitLab 或极狐 GitLab 的公开项目。清空地址后保存，即可离线使用内置数据。</p>
     <h3>数据与素材来源</h3>
     <p>ARAMKit（aramkit.cn）提供英雄、各轮符文、组合及出装统计。英雄与符文资料参考 czgreat/aramhex-data（CC BY-NC 4.0）及腾讯公开资料，整理于 ${escapeText(data.publicDate)}。</p>
     <p>游戏名称与图标归 Riot Games、腾讯及相应权利人所有。数据仅供非商业使用。</p>

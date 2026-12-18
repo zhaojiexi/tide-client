@@ -1,6 +1,8 @@
 # 潮汐海斗
 
-Windows 10/11 x64 的独立海克斯大乱斗统计工具。推荐把此目录作为自己名下的私有项目 `tide-client`，用单独的公开项目 `tide-data` 提供统计包。
+潮汐海斗是 Windows 10/11 x64 上的独立海克斯大乱斗统计工具。可查看各英雄的海克斯胜率和场次、分轮次比较三张候选卡，并根据已拿的海克斯查询组合表现。选牌和补记由玩家手动操作。
+
+本仓库 [tide-client](https://github.com/zhaojiexi/tide-client) 公开客户端源码和构建脚本。配套的 [tide-data](https://github.com/zhaojiexi/tide-data) 独立维护统计数据，每四小时检查一次上游更新。更新统计数据无需重新构建 EXE。
 
 ## 自己发布 EXE
 
@@ -21,7 +23,13 @@ Windows 10/11 x64 的独立海克斯大乱斗统计工具。推荐把此目录�
 | 内置数据 | `data/manifest.json` 和 `data/stats.json` |
 | 重新打包 | `build.cmd`、`build.ps1` |
 
-客户端内置一份可离线查询的数据。发布自己维护的统计仓库后，在右上角设置里填入公开项目首页，例如 `https://jihulab.com/你的用户名/tide-data`，保存后会检查更新。启动时的自动检查可以关闭。数据源读取 `main` 分支的 `data` 目录，需要本项目定义的完整统计包。旧版仅有双符文的清单格式不同。
+## 统计更新
+
+首次打开时，客户端先显示内置统计，随后自动检查 [zhaojiexi/tide-data](https://github.com/zhaojiexi/tide-data)。已保存的仓库地址优先。右上角「数据与设置」可关闭启动检查，也可清空地址并保存，之后每次启动都会离线使用内置统计。要恢复默认更新，填入 `https://github.com/zhaojiexi/tide-data` 并保存。
+
+针对公开 GitHub 仓库，客户端同时检查 GitHub Raw 和 jsDelivr 上同一仓库的清单，优先采用较新的批次。同批次修订以 GitHub Raw 为准。下载失败或校验不通过时，客户端会尝试从另一个地址获取同一份数据。通过文件长度、SHA-256、版本和统计结构校验后才启用新包。网络不可用时可继续查看本地数据。
+
+自建数据源也支持 GitLab 和极狐 GitLab 公开项目。请填写仓库首页，`main` 分支的 `data` 目录下应包含本项目格式的 `manifest.json` 和 `stats.json`，覆盖单符文、轮次、双符文、出装与加点统计。
 
 要把最新统计一起打入新版 EXE，将数据项目的 `data` 文件夹中两个 JSON 一起复制到本项目的 `data`，再运行 `build.cmd`。打包会核对长度和 SHA-256。新添英雄或符文时，安装 Python 和 Pillow 后可运行 `python scripts/assets.py` 补齐缺图，再重新打包。已有图片保留，`--refresh` 可重新生成全部图标。
 

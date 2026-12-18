@@ -14,6 +14,7 @@ namespace Tide
 {
     internal sealed class Statistics
     {
+        private const string DefaultSource = "https://github.com/zhaojiexi/tide-data";
         private const int MaxManifest = 32768;
         private const int MaxData = 32 * 1024 * 1024;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
@@ -36,6 +37,7 @@ namespace Tide
             public string file { get; set; }
             public int size { get; set; }
             public string sha256 { get; set; }
+            internal byte[] Raw { get; private set; }
 
             internal static Manifest Parse(byte[] bytes)
             {
@@ -51,6 +53,7 @@ namespace Tide
                     || value.size <= 0 || value.size > MaxData || value.build < 0 || value.publicSeq < 0
                     || !Regex.IsMatch(value.sha256 ?? "", @"\A[0-9a-f]{64}\z"))
                     throw new InvalidDataException("数据清单格式不正确。");
+                value.Raw = bytes;
                 return value;
             }
 
@@ -64,6 +67,13 @@ namespace Tide
                 if (publicOrder != 0) return publicOrder;
                 int buildOrder = build.CompareTo(other.build);
                 return buildOrder != 0 ? buildOrder : publicSeq.CompareTo(other.publicSeq);
+            }
+
+            internal bool Replaces(Manifest current, bool primary)
+            {
+                // The CDN can lag behind a correction under the same batch number.
+                int order = CompareTo(current);
+                return sha256 != current.sha256 && (order > 0 || (order == 0 && primary));
             }
 
             internal void Verify(byte[] bytes, bool checkStructure)
@@ -189,7 +199,8 @@ namespace Tide
 
         internal static Statistics Open()
         {
-            string source = "";
+            // A saved empty string is an explicit offline choice.
+            string source = DefaultSource;
             if (File.Exists(Settings))
             {
                 try { source = Normalize(File.ReadAllText(Settings, Utf8)); }
@@ -236,12 +247,14 @@ namespace Tide
             return "https://" + uri.Host + "/" + path;
         }
 
-        private string Feed()
+        private string[] Feeds()
         {
             Uri uri = new Uri(Source);
-            return uri.Host == "github.com"
-                ? "https://raw.githubusercontent.com" + uri.AbsolutePath + "/main/data/"
-                : Source + "/-/raw/main/data/";
+            if (uri.Host != "github.com") return new[] { Source + "/-/raw/main/data/" };
+            return new[] {
+                "https://raw.githubusercontent.com" + uri.AbsolutePath + "/main/data/",
+                "https://cdn.jsdelivr.net/gh" + uri.AbsolutePath + "@main/data/"
+            };
         }
 
         private static byte[] ReadSmallFile(string path, int limit)
@@ -295,7 +308,7 @@ namespace Tide
             };
             using (var client = new HttpClient(handler))
             {
-                client.Timeout = TimeSpan.FromSeconds(20);
+                client.Timeout = TimeSpan.FromSeconds(limit == MaxManifest ? 6 : 20);
                 client.MaxResponseContentBufferSize = limit;
                 client.DefaultRequestHeaders.UserAgent.ParseAdd("TideMayhem/" + Program.Version);
                 client.DefaultRequestHeaders.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
@@ -307,15 +320,58 @@ namespace Tide
             }
         }
 
+        private static async Task<Manifest> ReadManifest(string feed, CancellationToken cancel)
+        {
+            try
+            {
+                var raw = await Download(feed + "manifest.json", MaxManifest, cancel).ConfigureAwait(false);
+                return Manifest.Parse(raw);
+            }
+            catch (Exception ex)
+            {
+                cancel.ThrowIfCancellationRequested();
+                Program.SmokeLog("Manifest unavailable: " + ex.Message);
+                return null;
+            }
+        }
+
+        private static async Task<byte[]> ReadSnapshot(string[] feeds, int best, Manifest incoming, CancellationToken cancel)
+        {
+            for (int attempt = 0; attempt < feeds.Length; attempt++)
+            {
+                string feed = feeds[(best + attempt) % feeds.Length];
+                try
+                {
+                    var bytes = await Download(feed + "stats.json", incoming.size, cancel).ConfigureAwait(false);
+                    // Both endpoints must satisfy the same newest manifest, even on retry.
+                    incoming.Verify(bytes, true);
+                    return bytes;
+                }
+                catch (Exception ex)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    if (attempt + 1 == feeds.Length) throw;
+                    Program.SmokeLog("Retrying statistics on alternate host: " + ex.Message);
+                }
+            }
+            throw new InvalidDataException("没有可用的数据源。");
+        }
+
         internal async Task<bool> Update(CancellationToken cancel)
         {
+            if (Source.Length == 0) return false;
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-            string feed = Feed();
-            byte[] raw = await Download(feed + "manifest.json", MaxManifest, cancel).ConfigureAwait(false);
-            var incoming = Manifest.Parse(raw);
-            if (incoming.CompareTo(active) < 0 || incoming.sha256 == active.sha256) return false;
-            byte[] bytes = await Download(feed + "stats.json", incoming.size, cancel).ConfigureAwait(false);
-            incoming.Verify(bytes, true);
+            string[] feeds = Feeds();
+            var checks = Array.ConvertAll(feeds, feed => ReadManifest(feed, cancel));
+            Manifest[] manifests = await Task.WhenAll(checks).ConfigureAwait(false);
+            int best = 0;
+            for (int i = 1; i < manifests.Length; i++)
+                if (manifests[i] != null && (manifests[best] == null || manifests[i].CompareTo(manifests[best]) > 0))
+                    best = i;
+            Manifest incoming = manifests[best];
+            if (incoming == null) throw new IOException("暂时无法读取统计清单。");
+            if (!incoming.Replaces(active, best == 0)) return false;
+            byte[] bytes = await ReadSnapshot(feeds, best, incoming, cancel).ConfigureAwait(false);
             cancel.ThrowIfCancellationRequested();
 
             // Publish the small manifest last so an interruption keeps the last valid snapshot.
@@ -328,11 +384,11 @@ namespace Tide
                     string previousHash = active.sha256;
                     SelectCache();
                     cancel.ThrowIfCancellationRequested();
-                    if (incoming.CompareTo(active) < 0 || incoming.sha256 == active.sha256)
+                    if (!incoming.Replaces(active, best == 0))
                         return active.sha256 != previousHash;
                     string path = Path.Combine(cache, incoming.sha256 + ".json");
                     AtomicWrite(path, bytes);
-                    AtomicWrite(Path.Combine(cache, "manifest.json"), raw);
+                    AtomicWrite(Path.Combine(cache, "manifest.json"), incoming.Raw);
                     DataPath = path;
                     active = incoming;
                     return true;
