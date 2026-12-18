@@ -1,11 +1,13 @@
 [CmdletBinding()]
 param(
-    [string]$ContentRoot = $PSScriptRoot,
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'bin')
+    [string]$ContentRoot,
+    [string]$OutputDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if (-not $ContentRoot) { $ContentRoot = $PSScriptRoot }
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot 'bin' }
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
