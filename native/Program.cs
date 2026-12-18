@@ -1,0 +1,140 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.IO.Compression;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace Tide
+{
+    internal static class Program
+    {
+        internal const string Title = "潮汐海斗";
+        internal static readonly string Version = Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
+        internal static string AppHome, SiteDirectory, SdkDirectory, ScreenshotPath;
+        internal static bool SmokeTest;
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            try
+            {
+                SmokeTest = args.Length > 0 && args[0] == "--smoke-test";
+                AppHome = SmokeTest
+                    ? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "smoke-profile")
+                    : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TideMayhem");
+                Directory.CreateDirectory(AppHome);
+                if (SmokeTest)
+                {
+                    ScreenshotPath = Path.Combine(AppHome, "smoke.png");
+                    if (args.Length == 2) ScreenshotPath = Path.GetFullPath(args[1]);
+                    if (args.Length == 3 && args[1] == "--screenshot") ScreenshotPath = Path.GetFullPath(args[2]);
+                    SmokeLog("Starting " + Version);
+                }
+                AppDomain.CurrentDomain.AssemblyResolve += LoadWebViewAssembly;
+                ExtractResources();
+                try { SetProcessDpiAwarenessContext(new IntPtr(-4)); }
+                catch (EntryPointNotFoundException) { SetProcessDPIAware(); }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                return RunWindow();
+            }
+            catch (Exception ex)
+            {
+                ShowFailure(ex);
+                return 1;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int RunWindow()
+        {
+            using (var window = new MainWindow())
+            {
+                Application.Run(window);
+                return window.ExitCode;
+            }
+        }
+
+        internal static void SmokeLog(string text)
+        {
+            if (SmokeTest) File.AppendAllText(Path.Combine(AppHome, "smoke.log"), text + Environment.NewLine);
+        }
+
+        internal static void ShowFailure(Exception error)
+        {
+            if (SmokeTest) SmokeLog(error.ToString());
+            else MessageBox.Show("启动失败。请确认能够写入本机缓存，并已安装 Microsoft Edge WebView2 运行时。\n\n"
+                + error.GetBaseException().Message, Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+
+        private static Assembly LoadWebViewAssembly(object sender, ResolveEventArgs args)
+        {
+            string name = new AssemblyName(args.Name).Name;
+            if (name != "Microsoft.Web.WebView2.Core" && name != "Microsoft.Web.WebView2.WinForms") return null;
+            using (var source = Resource(name + ".dll"))
+            using (var bytes = new MemoryStream())
+            {
+                source.CopyTo(bytes);
+                return Assembly.Load(bytes.ToArray());
+            }
+        }
+
+        private static Stream Resource(string name)
+        {
+            var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(name);
+            if (stream == null) throw new FileNotFoundException(name);
+            return stream;
+        }
+
+        internal static string Sha256(Stream stream)
+        {
+            using (var sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+        }
+
+        private static void ExtractResources()
+        {
+            using (var site = Resource("site.zip"))
+            using (var loader = Resource("WebView2Loader.dll"))
+            {
+                string siteHash = Sha256(site);
+                string loaderHash = Sha256(loader);
+                string folder = Path.Combine(AppHome, "builds", siteHash.Substring(0, 24) + "-" + loaderHash.Substring(0, 12));
+                SiteDirectory = Path.Combine(folder, "site");
+                SdkDirectory = Path.Combine(folder, "sdk");
+                string loaderFile = Path.Combine(SdkDirectory, "WebView2Loader.dll");
+                Directory.CreateDirectory(Path.GetDirectoryName(folder));
+                if (!Directory.Exists(folder))
+                {
+                    string staging = folder + "." + Guid.NewGuid().ToString("N");
+                    try
+                    {
+                        site.Position = 0;
+                        loader.Position = 0;
+                        using (var zip = new ZipArchive(site, ZipArchiveMode.Read, true))
+                            zip.ExtractToDirectory(Path.Combine(staging, "site"));
+                        Directory.CreateDirectory(Path.Combine(staging, "sdk"));
+                        using (var output = File.Create(Path.Combine(staging, "sdk", "WebView2Loader.dll")))
+                            loader.CopyTo(output);
+                        try { Directory.Move(staging, folder); }
+                        catch (IOException) { if (!Directory.Exists(folder)) throw; }
+                    }
+                    finally { if (Directory.Exists(staging)) Directory.Delete(staging, true); }
+                }
+                using (var cached = File.OpenRead(loaderFile))
+                    if (Sha256(cached) != loaderHash) throw new InvalidDataException("WebView2 组件校验失败。");
+            }
+        }
+    }
+}

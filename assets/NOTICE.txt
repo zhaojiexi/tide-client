@@ -1,0 +1,7 @@
+游戏资源说明
+
+英雄头像、海克斯与装备图标来自英雄联盟国服公开游戏素材，相关权利归 Riot Games、腾讯及原权利人所有。图标用于辨识游戏内的英雄、海克斯和装备，已在本地转换为 WebP 格式。应用由第三方独立制作。
+
+https://game.gtimg.cn/images/lol/act/img/champion/
+https://game.gtimg.cn/images/lol/act/img/rune/
+https://game.gtimg.cn/images/lol/act/img/item/

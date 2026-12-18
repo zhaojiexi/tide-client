@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.webp binary
+*.ico binary
+*.png binary
+*.nupkg binary
+/data/*.json -text
