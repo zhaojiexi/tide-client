@@ -34,6 +34,7 @@ namespace Tide
         internal const string Destiny = "3081";
         private static readonly object[][] EmptyItems = new object[0][];
         private readonly Dictionary<string,object[][]> firstItems=new Dictionary<string,object[][]>();
+        private readonly Map pentakill;
         internal readonly Map Heroes, Augments, Items;
         internal readonly string Day, Patch, SupplementDay;
         internal readonly int Games;
@@ -54,6 +55,7 @@ namespace Tide
                     .GroupBy(r=>Id(r[0])).Select(g=>g.First()).Take(3).ToArray();
             }
             Day = (string)doc["date"]; Patch = (string)doc["patch"]; Games = Convert.ToInt32(doc["matches"]);
+            pentakill = ReadPentakill(doc, Patch, Path.Combine(Program.SiteDirectory,"data","pentakill.json"));
             // Public snapshots from older collectors lack these two optional tables.
             // A newer patch must never inherit a previous patch's recommendations.
             string bundled=Path.Combine(Program.SiteDirectory,"data","stats.json");
@@ -76,6 +78,56 @@ namespace Tide
             }
         }
         internal static string Id(object value) { return Convert.ToString(value, CultureInfo.InvariantCulture); }
+
+        // Pentakill choices have their own population and units. A refreshed
+        // snapshot can carry the complete table; never mix batches by hero.
+        private static Map PentakillRows(object value, string patch, out int sequence)
+        {
+            sequence = -1;
+            var doc = value as Map;
+            object field;
+            if (doc == null || String.IsNullOrEmpty(patch) ||
+                !doc.TryGetValue("schema",out field) || !Object.Equals(field,1) ||
+                !doc.TryGetValue("patch",out field) || !patch.Equals(field) ||
+                !doc.TryGetValue("region",out field) || !"CN".Equals(field) || doc.ContainsKey("level") ||
+                !doc.TryGetValue("seq",out field) || !(field is int) || (int)field < 0) return null;
+            sequence = (int)field;
+            if (!doc.TryGetValue("heroes",out field)) return null;
+            var rows = field as Map;
+            return rows != null && rows.Count > 0 ? rows : null;
+        }
+        private static Map ReadPentakill(Map stats, string patch, string bundled)
+        {
+            object value;
+            int activeSeq, bundledSeq;
+            stats.TryGetValue("pentakill",out value);
+            Map activeRows = PentakillRows(value,patch,out activeSeq);
+            try {
+                var file = new FileInfo(bundled);
+                if (!file.Exists || file.Length > 512*1024) return activeRows;
+                var json = new JavaScriptSerializer { MaxJsonLength=512*1024, RecursionLimit=12 };
+                Map rows = PentakillRows(json.DeserializeObject(File.ReadAllText(bundled)),patch,out bundledSeq);
+                return rows != null && (activeRows == null || bundledSeq > activeSeq) ? rows : activeRows;
+            } catch (Exception ex) {
+                // Optional data must not prevent the standard overlay from starting.
+                Program.SmokeLog("Pentakill data: "+ex.GetType().Name);
+                return activeRows;
+            }
+        }
+        internal object[] PentakillCard(string hero, string id)
+        {
+            if (pentakill == null || Hero(hero) == null || !CardReader.IsPentakillId(id)) return null;
+            object value;
+            if (!pentakill.TryGetValue(hero,out value)) return null;
+            var choices = value as Map;
+            if (choices == null || !choices.TryGetValue(id,out value)) return null;
+            var row = value as object[];
+            if (row == null || row.Length < 2 || row.Length > 3 || (row.Length == 3 && !(row[2] is bool)) ||
+                !(row[1] is int) || (int)row[1] <= 0 ||
+                !(row[0] is decimal || row[0] is double || row[0] is int)) return null;
+            double rate = Rate(row[0]);
+            return rate >= 0 && rate <= 1 ? row : null;
+        }
         internal static int Count(object value) { return Convert.ToInt32(value); }
         internal static double Rate(object value) { return Convert.ToDouble(value); }
         internal static string Pct(object value) { return (Rate(value) * 100).ToString("0.0", CultureInfo.InvariantCulture) + "%"; }
@@ -295,6 +347,27 @@ namespace Tide
                 Text(g,n,98,4,85,24,12,White,false,1);
                 Text(g,stage+"  ·  "+Data.Aug(id),6,26,178,21,12,Gray,false,1);
                 if(pair!=null) Text(g,"搭配 "+OverlayData.Pct(pair[2])+"  ·  "+OverlayData.Short(pair[3])+" 场",6,47,178,22,12,Gold,true,1);
+            });
+        }
+        internal Bitmap PentakillBadge(string hero,string id,float scale)
+        {
+            string skill = CardReader.PentakillLabel(id);
+            var row = Data.PentakillCard(hero,id);
+            bool small = row!=null && row.Length==3 && (bool)row[2];
+            return Tile(190,56,scale,g=>{
+                Box(g,1,1,188,54,8,Color.FromArgb(248,10,19,29),Color.FromArgb(193,158,90));
+                if(row==null){
+                    string status = Data.Hero(hero)==null ? "等待确认英雄" : "暂无专项统计";
+                    Text(g,status,4,2,182,29,15,White,true,1);
+                } else {
+                    string pct = (OverlayData.Rate(row[0])*100).ToString("0.00",CultureInfo.InvariantCulture)+"%";
+                    int n = (int)row[1];
+                    string games = (n<1000000 ? n.ToString("N0",CultureInfo.InvariantCulture) : OverlayData.Short(n))+" 场";
+                    Text(g,pct,3,1,105,31,21,Mint,true,1);
+                    Text(g,games,105,3,80,28,n>=100000 ? 12 : 14,White,true,1);
+                }
+                Text(g,small ? "小样本" : "国服综合",7,29,86,22,13,small?Gold:Gray,small,1);
+                Text(g,skill,93,29,89,22,14,Gold,true,1);
             });
         }
         internal Bitmap DestinyHint(string hero,float scale)

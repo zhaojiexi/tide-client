@@ -1,0 +1,103 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Web.Script.Serialization;
+using Tide;
+
+class LobbyBench
+{
+    static Rectangle Slot(Size size, int i)
+    {
+        return Rectangle.FromLTRB((528+88*i)*size.Width/1920,16*size.Height/1080,
+                                  (600+88*i)*size.Width/1920,88*size.Height/1080);
+    }
+
+    static void Check(LobbyReader reader, Bitmap top, Size size, string test, string[] expected)
+    {
+        var result = reader.Read(new[]{top},size);
+        if (result.Hero!=null || result.Cards || result.Active!=(expected!=null) ||
+            result.Slots.Length!=result.Bench.Length)
+            throw new Exception(test+" unexpected lobby state: "+String.Join(",",result.Bench));
+        int next = 0;
+        for (int i=0; i<10; i++)
+        {
+            string id = expected==null ? null : expected[i];
+            string seen = next<result.Slots.Length && result.Slots[next]==Slot(size,i) ? result.Bench[next++] : null;
+            if (id!=seen)
+                throw new Exception(test+" slot "+(i+1)+" expected "+id+" read "+seen+" ["+String.Join(",",result.Bench)+"]");
+        }
+        if (next!=result.Bench.Length) throw new Exception(test+" unexpected label position");
+        Console.WriteLine("PASS {0} [{1}]",test,String.Join(",",result.Bench));
+    }
+
+    static void Synthetic(LobbyReader reader, string root)
+    {
+        var index = new JavaScriptSerializer().Deserialize<Dictionary<string,int>>(
+            File.ReadAllText(Path.Combine(root,"assets","overlay.json")));
+        using (var atlas = new Bitmap(Path.Combine(root,"assets","overlay.png")))
+        foreach (var size in new[]{new Size(1280,720),new Size(1920,1080)})
+        {
+            var area = LobbyReader.Areas(size)[0];
+            using (var top = new Bitmap(area.Width,area.Height))
+            {
+                foreach (int shift in new[]{1,-1,0})
+                {
+                    var ids = new string[10];
+                    if (shift!=0)
+                    {
+                        ids[shift>0 ? 1 : 8]="35";
+                        ids[shift>0 ? 6 : 0]="61";
+                        ids[shift>0 ? 9 : 3]="56";
+                    }
+                    using (var g = Graphics.FromImage(top))
+                    {
+                        g.Clear(Color.FromArgb(22,21,30));
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        for (int i=0; i<10; i++)
+                        {
+                            var face = Slot(size,i);
+                            face.Offset(-area.X,-area.Y);
+                            if (ids[i]==null)
+                            {
+                                if (i%3==0)
+                                    using (var pattern=new HatchBrush(HatchStyle.LargeCheckerBoard,Color.Gold,Color.DarkBlue))
+                                        g.FillRectangle(pattern,face);
+                                else if (i%3==1)
+                                    using (var bands=new LinearGradientBrush(face,Color.Black,Color.White,45f))
+                                        g.FillRectangle(bands,face);
+                                continue;
+                            }
+                            int k=index["heroes/"+ids[i]];
+                            g.SetClip(face);
+                            face.Offset(0,shift*(int)Math.Round(face.Height/16.0));
+                            g.DrawImage(atlas,face,k%24*52+1,k/24*52+1,50,50,GraphicsUnit.Pixel);
+                            g.ResetClip();
+                        }
+                    }
+                    Check(reader,top,size,"bench "+size.Width+" displacement "+shift,shift==0 ? null : ids);
+                }
+            }
+        }
+    }
+
+    [MTAThread]
+    static int Main(string[] args)
+    {
+        try
+        {
+            var reader = new LobbyReader(args[0]);
+            // The fourth portrait is dimmed and ambiguous. Leave its slot empty.
+            if (args.Length>1)
+                using (var saved = new Bitmap(args[1]))
+                using (var top = saved.Clone(LobbyReader.Areas(saved.Size)[0],PixelFormat.Format32bppArgb))
+                    Check(reader,top,saved.Size,"local bench",new[]{"61","35","56",null,"15","7","893",null,null,null});
+            Synthetic(reader,args[0]);
+            return 0;
+        }
+        catch (Exception ex) { Console.Error.WriteLine("FAIL "+ex.Message); return 1; }
+    }
+}

@@ -236,6 +236,13 @@ namespace Tide
                     id = CardId(text.Read(p, span, i + 6, false));
                 if (id == null)
                 {
+                    // Bright outlines can join adjacent strokes. Retry with a
+                    // lighter mask, rejecting suffixes of a wider caption.
+                    string title = text.Read(p, span, TextReader.LightCaption + i, false);
+                    if (2*span.Width <= title.Length*span.Height) id = CardId(title);
+                }
+                if (id == null)
+                {
                     // Windows OCR can drop characters or skip a short line entirely.
                     // Halve the H/9 padding so the copies form a single text run.
                     Rectangle crop = Rectangle.Inflate(span, -span.Height / 18, 0);
@@ -396,15 +403,26 @@ namespace Tide
             if (strong != null) return item.Id = strong;
             float highest = 0;
             for (int i = 0; i < scores.Length; i++) highest = Math.Max(highest, scores[i]);
-            if (highest < .43f) return null;
-            for (int dy = -1; dy <= 1; dy++)
-                for (int dx = -1; dx <= 1; dx++)
-                {
-                    if (dx == 0 && dy == 0) continue;
-                    if (Sample(p, x + dx*r.Width*.048, y + dy*r.Height*.048, r.Width*.84, r.Height*.84, v))
-                        Score(v, scores);
-                }
-            return item.Id = Winner(scores, .77f, .11f);
+            if (highest >= .43f)
+            {
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        if (dx == 0 && dy == 0) continue;
+                        if (Sample(p, x + dx*r.Width*.048, y + dy*r.Height*.048, r.Width*.84, r.Height*.84, v))
+                            Score(v, scores);
+                    }
+                item.Id = Winner(scores, .77f, .11f);
+            }
+            if (item.Id != null || slot >= 10) return item.Id;
+
+            // A vertically shifted bench portrait can score poorly at the
+            // center even when its facial detail is intact. Retry the tight
+            // descriptor at either vertical offset, retaining all competitors.
+            for (int dy = -1; dy <= 1; dy += 2)
+                if (Sample(p, x, y + dy*r.Height/16.0, r.Width*.57, r.Height*.57, v))
+                    Score(v, scores);
+            return item.Id = Winner(scores, .82f, .13f);
         }
 
         private sealed class Pixels
@@ -512,8 +530,10 @@ namespace Tide
         private sealed class TextReader
         {
             private readonly OcrEngine engine;
-            // Marker, prompt, player, three sets of opening captions, team rows.
-            private readonly Cache[] prior = new Cache[12 + TeamSize];
+            // Marker, prompt, player, three sets of opening captions, team rows,
+            // then the lighter caption masks (independent from the team cache).
+            internal const int LightCaption = 12 + TeamSize;
+            private readonly Cache[] prior = new Cache[LightCaption + 3];
             internal void ForgetPlayer() { prior[2]=null; Array.Clear(prior,12,TeamSize); }
 
             internal TextReader()
@@ -525,18 +545,20 @@ namespace Tide
             internal string Read(Pixels p, Rectangle r, int index, bool gold)
             {
                 if (engine == null) return "";
+                bool light = index >= LightCaption;
+                bool team = index >= 12 && index < LightCaption;
                 ulong h = (ulong)(r.Width*65536 + r.Height);
                 for (int y = r.Top; y < r.Bottom; y++)
                     for (int x = r.Left; x < r.Right; x++)
                     {
                         int c = p.Data[y*p.W + x];
                         int v = gold ? c>>16 & 255 : c>>8 & 255;
-                        h = unchecked((h ^ (v > 145 ? 1UL : 0UL)) * 1099511628211UL);
+                        h = unchecked((h ^ (v > (light ? 180 : 145) ? 1UL : 0UL)) * 1099511628211UL);
                     }
                 Cache hit = prior[index];
                 if (hit != null && hit.Signature == h) return hit.Id;
                 bool repeat = index >= 9 && index < 12;
-                double target = index < 3 || index >= 12 ? 80.0 : 135.0;
+                double target = index < 3 || team ? 80.0 : 135.0;
                 int scale = index >= 6 && index < 9 ? 1 : Math.Max(1, Math.Min(4, (int)Math.Round(target / r.Height)));
                 int width = r.Width*scale;
                 int w = (width*(repeat ? 2 : 1)+27) & ~3, height = r.Height*scale+24;
@@ -554,7 +576,7 @@ namespace Tide
                                 (p.Data[bottom*p.W+right] >> channel & 255)*sx;
                         int v = (a*(scale-sy) + b*sy)/(scale*scale);
                         int offset = (y+12)*w+x+12;
-                        image[offset] = (byte)Math.Max(0, Math.Min(255, (216-v)*2));
+                        image[offset] = (byte)Math.Max(0, Math.Min(255, ((light ? 244 : 216)-v)*2));
                         if (repeat) image[offset+width] = image[offset];
                     }
                 try
@@ -569,7 +591,7 @@ namespace Tide
                             var done = new TaskCompletionSource<bool>();
                             var operation = engine.RecognizeAsync(bitmap);
                             operation.Completed = (op, status) => done.TrySetResult(true);
-                            if (!done.Task.Wait(index >= 12 ? 200 : 1600)) { operation.Cancel(); return ""; }
+                            if (!done.Task.Wait(team ? 200 : 1600)) { operation.Cancel(); return ""; }
                             value = Clean(operation.GetResults().Text);
                         }
                     }

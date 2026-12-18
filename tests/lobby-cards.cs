@@ -40,7 +40,8 @@ class LobbyCards
         var crops = new Bitmap[areas.Length];
         try
         {
-            foreach (int i in new[]{0,2,3}) crops[i] = frame.Clone(areas[i],PixelFormat.Format32bppArgb);
+            // Only the central prompt and opening captions are needed here.
+            foreach (int i in new[]{2,3}) crops[i] = frame.Clone(areas[i],PixelFormat.Format32bppArgb);
             if ((reader.Probe(crops[0],crops[2],frame.Size) & 2)==0)
                 throw new Exception(test+": missing choice prompt");
             var result = reader.Read(crops,frame.Size);
@@ -126,22 +127,28 @@ class LobbyCards
         try
         {
             var reader = new LobbyReader(args[0]);
-            TeamChecks(reader,args[0],args.Length>2 ? args[2] : null);
+            TeamChecks(reader,args[0],args.Length>2 && args[2]!="-" ? args[2] : null);
             bool checkCards=args.Length>1 && args[1]!="-";
+            bool checkOpening=args.Length>3 && args[3]!="-";
             if (!OcrEngine.IsLanguageSupported(new Language("zh-CN")))
             {
                 Console.WriteLine("Windows zh-CN OCR unavailable; lobby card checks skipped.");
-                return checkCards ? 1 : 0;
+                return checkCards || checkOpening ? 1 : 0;
             }
             using (var two = Scene("岩雀","麦林炮手"))
                 Check(reader,two,"two cards",2,"163","18");
             using (var three = Scene("涤魂圣枪","麦林炮手","岩雀"))
                 Check(reader,three,"three cards",3,"235","18","163");
+            using (var outlined = Scene("双界灵兔","诡术妖姬","死亡颂唱者"))
+                Check(reader,outlined,"middle caption",3,"893","7","30");
             using (var unknown = Scene("涤魂圣枪","麦林炮手","未知"))
                 Check(reader,unknown,"unknown third card",3,"235","18");
             if (checkCards)
                 using (var saved = new Bitmap(args[1]))
                     Check(reader,saved,"local screenshot",3,"235","18","163");
+            if (checkOpening)
+                using (var saved = new Bitmap(args[3]))
+                    Check(reader,saved,"opening screenshot",3,"893","7","30");
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine("FAIL "+ex.Message); return 1; }

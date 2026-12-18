@@ -259,6 +259,19 @@ try {
     $track.Invoke($layer,(,[string[]]@()))
     Assert-TideOverlay ($visible.GetValue($layer).Length -eq 0) 'closed offers clear all badges'
     Write-Output 'PASS stable label through partial reroll, confirmation and close'
+
+    $accept=$layerType.GetMethod('AcceptOffer',$instance)
+    $base=$layerType.GetField('baselineIds',$instance)
+    $base.SetValue($layer,$initial)
+    $skills=[string[]]@('3170','3171','3172')
+    $accept.Invoke($layer,(,$skills))
+    Assert-TideOverlay ($null -eq $base.GetValue($layer) -and !($visible.GetValue($layer) -join '')) 'map skill invalidates ordinary baseline and needs two frames'
+    $accept.Invoke($layer,(,$skills))
+    Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq '3170,3171,3172') 'show three confirmed map choices'
+    $accept.Invoke($layer,(,$final))
+    $accept.Invoke($layer,(,$final))
+    Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq '1001,2005,2115' -and ($options.held -join ',') -eq '321') 'switch pools without changing held augments'
+    Write-Output 'PASS map cards and normal offers remain independent'
 } finally { $layer.Dispose() }
 
 # Use synthetic window identities and an isolated cache. Do not query a game
@@ -338,6 +351,18 @@ try {
         Send-TideSession '21' 5 2
         $record.Invoke($layer,@([string[]]@('3078','3262','3081'),[long]1100))
         Assert-TideOverlay ($heldMessages.Count -eq 1 -and $readHero.Invoke($session,$null) -eq '21' -and !$savedHeld.GetValue($session).Length) 'reset removes picks and prevents a HUD re-add'
+        $confirm=$layerType.GetMethod('ConfirmSlots',$instance)
+        $row=[string[]]@('3170','1063','3081','','','')
+        $confirm.Invoke($layer,@($row,[long]2000))
+        $confirm.Invoke($layer,@([string[]]@('3170','','3081','1063','',''),[long]2500))
+        Assert-TideOverlay ($heldMessages.Count -eq 1) 'reject a moved glyph, a map skill and a removed pick'
+        $confirm.Invoke($layer,@($row,[long]12000))
+        $confirm.Invoke($layer,@($row,[long]15000))
+        Assert-TideOverlay ($heldMessages.Count -eq 1) 'stale observations cannot confirm a pick'
+        $confirm.Invoke($layer,@($row,[long]15500))
+        Assert-TideOverlay ($heldMessages.Count -eq 2 -and $heldMessages[1] -eq '21/5/1063') 'recover only the stable ordinary pick without a previous offer'
+        Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '21' -and ($savedHeld.GetValue($session) -join ',') -eq '1063') 'persist before the WebView responds'
+        Write-Output 'PASS slot recovery across missing offers, cooldown, removals and immediate persistence'
         $sample.Invoke($layer,@('22'))
         Assert-TideOverlay ($shown.GetValue($layer) -eq '21') 'do not replace a restored champion on one observation'
         $sample.Invoke($layer,@('22'))

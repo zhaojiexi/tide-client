@@ -403,6 +403,7 @@ function showSettings() {
     <p id="source-hint"></p>
     <h3>数据与素材来源</h3>
     <p>英雄、各轮符文、组合、出装与加点统计来自 ARAMKit（aramkit.cn）。游戏图标取自腾讯公开游戏资料，权利归原权利人所有。</p>
+    <p>五杀乐队强化胜率取自 AramHex（github.com/czgreat/aramhex-data），已筛选并转换格式，按 CC BY-NC 4.0 授权。国服综合统计不分选择等级，少于 3,000 场标为小样本。</p>
     <p>数据仅供非商业使用。</p>
     </div>`,'configuration');
   syncClientControls();
@@ -556,7 +557,7 @@ function receiveHeld(info) {
 }
 function showOverlay() {
   const previews = [['lobby','lobby','预览选人界面'],['cards','cards','预览三选一'],['panel','overlay','预览悬停小窗']];
-  const options = [['bench','队伍和备战席'],['cards','三选一卡牌'],['panel','悬停小窗']];
+  const options = [['bench','队伍和备战席'],['cards','选牌胜率'],['panel','悬停小窗']];
   openModal('局内浮窗',`<div class="overlay-settings scroll">
     <div class="preview-actions">${previews.map(([value,glyph,label])=>
       `<button ${action('preview',value)}>${icon(glyph,23)}${label}</button>`).join('')}</div>

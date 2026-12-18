@@ -47,6 +47,8 @@ namespace Tide
         private readonly RecoveryHistory recovery=new RecoveryHistory();
         private string[] baselineIds;
         private byte[] baselinePixels;
+        private string[] slotSample;
+        private long nextSlots, slotDeadline;
         internal event Action OpenMain;
         internal event Action<string,string[],int> HeldConfirmed;
         internal event Action<string,string[],int> LastOffer;
@@ -173,6 +175,7 @@ namespace Tide
             tooltipGate.Reset();
             heldTracker.Clear();
             baselineIds=null;baselinePixels=null;
+            slotSample=null;nextSlots=0;
         }
         private void ClearLabels()
         {
@@ -260,6 +263,13 @@ namespace Tide
         }
         private void AcceptOffer(string[] cards)
         {
+            // A map skill has an independent pool and no ordinary augment ID.
+            // Preserve unresolved ordinary rounds but never compare the map
+            // icon against an earlier round's before-image.
+            if(CardReader.IsPentakill(cards) && !CardReader.IsPentakill(prior)){
+                recovery.Suspend(opt.held);
+                ClearHeldCheck();
+            }
             Track(cards);
             if(refreshRemaining==0)return;
             int count=misses==0?visible.Count(id=>!String.IsNullOrEmpty(id)):0;
@@ -484,6 +494,9 @@ namespace Tide
             Point cursor=Cursor.Position;cursor.Offset(-area.Left,-area.Top);
             bool checkTip=tooltipGate.Due(clock.ElapsedMilliseconds,area.Size,cursor,
                 verify && !refresh && !expanded && misses>=2 && !recovery.OfferOpen && current==opt.hero);
+            bool checkSlots=verify && !refresh && !checkTip && current==opt.hero && misses>=2 &&
+                !heldTracker.Pending && !recovery.OfferOpen && pending.Length==0 && clock.ElapsedMilliseconds>=nextSlots;
+            string[] slots=null;
             // Snapshot the immutable references for this job. The UI thread discards
             // results from an old game, manual correction, focus change or rescan.
             string[] beforeIds=baselineIds;
@@ -519,6 +532,7 @@ namespace Tide
                         readerEpoch=token;
                         using(var band=Crop(window,area,CardReader.Band(area.Size)))
                             offer=reader.Read(band,area.Size,data.IconsCurrent,confirmedSlots,refresh,alternateLayout);
+                        if(CardReader.IsPentakill(offer))return;
                         if(data.IconsCurrent && reader.NeedsIconCheck){
                             try{
                                 using(var icons=Crop(window,area,CardReader.IconBand(area.Size)))
@@ -548,10 +562,11 @@ namespace Tide
                                   catch(Exception ex){ Program.SmokeLog("HUD reference: "+ex.GetType().Name); }
                             }
                         }
-                        if((toCheck.Length>0 && offer.Length==0) || pending.Length>0){
+                        if(((toCheck.Length>0 || checkSlots) && offer.Length==0) || pending.Length>0){
                             try{
                                 if(heldReader==null)heldReader=new HeldIconReader(Program.SiteDirectory);
                                 using(var crop=Crop(window,area,HeldIconReader.Area(area.Size))){
+                                    if(checkSlots && offer.Length==0)slots=heldReader.ReadSlots(crop,area.Size);
                                     if(toCheck.Length>0 && offer.Length==0)
                                         match=before!=null && beforeIds!=null && beforeIds.SequenceEqual(toCheck)
                                             ?heldReader.MatchNew(crop,area.Size,toCheck,held,before)
@@ -592,10 +607,11 @@ namespace Tide
                     if(cards && opt.cards){
                         string[] oldSlots=visible;
                         AcceptOffer(offer);
-                        if(offer.Length>0)tooltipGate.Reset();
-                        if(current!=null && misses==0 && !oldSlots.SequenceEqual(visible) && LastOffer!=null)
+                        if(offer.Length>0){tooltipGate.Reset();slotSample=null;nextSlots=0;}
+                        bool skill=CardReader.IsPentakill(offer) || CardReader.IsPentakill(visible);
+                        if(!skill && current!=null && misses==0 && !oldSlots.SequenceEqual(visible) && LastOffer!=null)
                             LastOffer(current,visible.Where(id=>!String.IsNullOrEmpty(id)).ToArray(),opt.sessionRevision);
-                        if(verify && current==opt.hero){
+                        if(!skill && verify && current==opt.hero){
                             baselineIds=beforeIds;baselinePixels=before;
                             long now=clock.ElapsedMilliseconds;
                             heldTracker.Observe(visible,misses,now,opt.held,before!=null?beforeIds:null);
@@ -612,12 +628,14 @@ namespace Tide
                                 string picked=tooltipGate.Verify(now,latest,tipMatch);
                                 if(picked!=null)RecordHeld(new[]{picked},now);
                             }
+                            if(checkSlots && offer.Length==0)ConfirmSlots(slots,now);
                             if(misses>=2 && !heldTracker.Pending){baselineIds=null;baselinePixels=null;}
                         }
                     }
                     if(current==null)Status("等待识别英雄，或在主窗口手动切换");
                     else if(reader!=null && !string.IsNullOrEmpty(reader.Status) && reader.Status.Contains("安装"))Status(reader.Status);
-                    else Status(data.Hero(current)["name"]+" · "+(visible.Any(id=>!string.IsNullOrEmpty(id))?"正在标注选牌":"对局中"));
+                    else Status(data.Hero(current)["name"]+" · "+(CardReader.IsPentakill(visible)?"五杀乐队技能强化":
+                        visible.Any(id=>!string.IsNullOrEmpty(id))?"正在标注选牌":"对局中"));
                 }
                 PaintLabels();
             }
@@ -629,16 +647,35 @@ namespace Tide
             }
             finally {scanning=false;}
         }
+        // A restart or an unreadable offer can leave no candidate history.
+        // Require two fresh observations of the same unique glyph in the
+        // same slot. Do not infer picks from a slot count or a shared icon.
+        private void ConfirmSlots(string[] slots,long now)
+        {
+            var previous=slotSample;
+            slotSample=null;nextSlots=now+8000;
+            if(slots==null || slots.Length!=6)return;
+            var held=opt.held??new string[0];
+            if(!slots.Any(id=>!String.IsNullOrEmpty(id) && data.Augments.ContainsKey(id) &&
+                !held.Contains(id) && !recovery.Blocked(id)))return;
+            if(previous==null || now>slotDeadline){
+                slotSample=(string[])slots.Clone();slotDeadline=now+2200;nextSlots=now+300;
+                return;
+            }
+            RecordHeld(slots.Where((id,i)=>!String.IsNullOrEmpty(id) && previous[i]==id).ToArray(),now);
+        }
         private void RecordHeld(string[] found,long now)
         {
             var ids=opt.held??new string[0];
             if(found.Length==0 || ids.Length>=6 || current==null || restoringHeld!=null)return;
-            var added=found.Distinct().Where(id=>data.Augments.ContainsKey(id) &&
+            var added=found.Distinct().Where(id=>!CardReader.IsPentakillId(id) && data.Augments.ContainsKey(id) &&
                 !ids.Contains(id) && !recovery.Blocked(id)).Take(6-ids.Length).ToArray();
             if(added.Length==0)return;
             tooltipGate.Reset();
             opt.held=recovery.Merge(ids,added);
             recovery.Sync(ids,opt.held);
+            slotSample=null;
+            SaveSession();
             // Recheck unresolved earlier rounds after the HUD settles.
             if(opt.held.Length<6)recovery.Trigger(now,true);
             lastRendered=null;feedback=added.Length==1?"已拿 · "+data.Aug(added[0]):"已补记 "+added.Length+" 张";feedbackUntil=now+2300;
@@ -709,7 +746,8 @@ namespace Tide
                 var points=CardReader.Anchors(bounds.Size,visible.Length);
                 for(int i=0;i<visible.Length;i++){
                     if(string.IsNullOrEmpty(visible[i]))continue;
-                    using(var badge=art.Badge(current,visible[i],opt,s))
+                    using(var badge=CardReader.IsPentakillId(visible[i]) ?
+                        art.PentakillBadge(current,visible[i],s) : art.Badge(current,visible[i],opt,s))
                         ShowTile(n++,badge,LabelLayout.AtCard(points[i],bounds.Size,badge.Size));
                     if(visible[i]==OverlayData.Destiny)
                         using(var hint=art.DestinyHint(current,LabelLayout.HintScale(bounds.Size)))

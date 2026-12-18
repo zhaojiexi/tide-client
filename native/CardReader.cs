@@ -19,6 +19,17 @@ namespace Tide
     internal sealed class CardReader
     {
         private const int TileWidth = 464, TileHeight = 112;
+        // Pentakill's Q/W/E/R choices have a shared icon and their own stats.
+        // Their names must be available even with an older ordinary augment list.
+        private static readonly string[] PentakillIds = {"3170","3171","3172","3173"};
+        private static readonly string[] PentakillNames = {"重型","力量","鞭挞","厄运"};
+        internal static bool IsPentakillId(string id) { return Array.IndexOf(PentakillIds,id)>=0; }
+        internal static bool IsPentakill(string[] offer) { return offer!=null && offer.Any(IsPentakillId); }
+        internal static string PentakillLabel(string id)
+        {
+            int key=Array.IndexOf(PentakillIds,id);
+            return key<0 ? "技能强化" : "QWER"[key]+" "+PentakillNames[key];
+        }
         private readonly Dictionary<string, string> titles = new Dictionary<string, string>();
         private readonly OcrEngine engine;
         private readonly Func<byte[],int,int,string[]> readText;
@@ -40,9 +51,11 @@ namespace Tide
         {
             foreach (var pair in names)
             {
+                if (IsPentakillId(pair.Key)) continue;
                 string key = Clean(pair.Value);
                 if (key.Length != 0) titles[key] = titles.ContainsKey(key) ? "" : pair.Key;
             }
+            for(int i=0;i<PentakillIds.Length;i++)titles[PentakillNames[i]]=PentakillIds[i];
             if (ocr != null) { readText=ocr; return; }
             try { engine = OcrEngine.TryCreateFromLanguage(new Language("zh-CN")); }
             catch (Exception) { Status = "无法启动 Windows 中文文字识别"; return; }
@@ -200,7 +213,7 @@ namespace Tide
         // slot of the immediately preceding frame. Never fill a changed title.
         private string[] Unchanged(ulong[] marks, Size client, string[] confirmed)
         {
-            if(confirmed==null || confirmed.Length!=marks.Length || lastSize!=client ||
+            if(confirmed==null || confirmed.Length!=marks.Length || lastSize!=client || IsPentakill(confirmed) ||
                previous==null || previous.Length!=marks.Length)return null;
             string[] kept=null;
             for(int i=0;i<marks.Length;i++){
@@ -275,6 +288,7 @@ namespace Tide
         private string[] ReuseIcons(Size client)
         {
             if(previous.Length==0){checkedTitles=checkedSlots=null;return None;}
+            if(IsPentakill(previous))return (string[])previous.Clone();
             if(canCheckIcons && checkedTitles!=null && checkedSize==client && checkedTentative==tentativeSlots
                && Same(checkedTitles,previous))
                 return (string[])checkedSlots.Clone();
@@ -374,6 +388,10 @@ namespace Tide
                 retried=isolated;
                 string[] found = sheet==null ? kept : isolated ? ReadSeparately(sheet,count,alternateZoom?1.25:1.5,kept) :
                     Recognize(sheet, count, kept, client.Height);
+                if(IsPentakill(found))found=CheckPentakill(found,sheet);
+                else if(engine!=null && detected && found.Length==count &&
+                        (tentativeSlots!=0 || found.Any(String.IsNullOrEmpty)))
+                    RecoverTitles(band,client,found);
                 int matched = 0;
                 foreach (string id in found) if (!String.IsNullOrEmpty(id)) ++matched;
                 bool valid = matched >= 2 || (matched==1 && kept!=null && found.SequenceEqual(kept));
@@ -390,6 +408,60 @@ namespace Tide
                 Status = "Windows 中文文字识别暂时不可用";
                 return None;
             }
+        }
+
+        // Three panels may omit one of the four abilities. Any confirmed
+        // choice must be in its native order and fit the remaining positions.
+        // Never turn a mixed list or a single short OCR hit into a map offer.
+        private string[] CheckPentakill(string[] ids, byte[] sheet)
+        {
+            if(sheet==null || ids.Any(id=>!String.IsNullOrEmpty(id) && !IsPentakillId(id)))return None;
+            int count=ids.Length;
+            var ink=new bool[count];
+            for(int i=0;i<count;i++){
+                int strokes=0;
+                for(int y=TileHeight/2-24;y<TileHeight/2+24;y++)
+                    for(int x=TileWidth/2-48;x<TileWidth/2+48;x++)
+                        if(sheet[(i*TileHeight+y)*TileWidth+x]<128)++strokes;
+                ink[i]=strokes>=24;
+                if(!ink[i] || ids[i]==null)ids[i]="";
+            }
+            // At 720p these short titles are only ~14 pixels high. A single
+            // narrow and broad threshold pass separates fused or faint strokes.
+            // Do not accept approximate spellings or use the shared glyph.
+            var elapsed=Stopwatch.StartNew();
+            foreach(int threshold in new[]{100,224}){
+                if(!Enumerable.Range(0,count).Any(i=>ink[i] && ids[i]==""))break;
+                var retry=new byte[sheet.Length];
+                for(int i=0;i<count;i++){
+                    byte[] tile=ZoomTitle(sheet,i,1.5);
+                    for(int j=0;j<TileWidth*TileHeight;j++)
+                        retry[i*TileWidth*TileHeight+j]=(byte)(tile!=null && tile[j]<threshold?0:255);
+                }
+                int remaining=300-(int)elapsed.ElapsedMilliseconds;
+                if(remaining<=0)break;
+                string[] read;
+                try{read=readText(retry,count,remaining);}catch(TimeoutException){break;}
+                for(int i=0;i<count;++i){
+                    int key=Array.IndexOf(PentakillNames,Clean(read[i]));
+                    if(key<0 || !ink[i])continue;
+                    if(ids[i]!="" && ids[i]!=PentakillIds[key])return None;
+                    ids[i]=PentakillIds[key];
+                }
+            }
+            if(ids.Count(id=>id!="")<2)return None;
+            // Enumerate the ordered choices. For example ? / W / E implies Q,
+            // but Q / W / ? admits E or R and must leave the last badge blank.
+            string[] agreed=null;
+            for(int skip=count==4?4:0;skip<=4;skip++){
+                var order=PentakillIds.Where((id,i)=>i!=skip).ToArray();
+                if(order.Length!=count || ids.Where((id,i)=>id!="" && id!=order[i]).Any())continue;
+                if(agreed==null)agreed=order;
+                else for(int i=0;i<count;i++)if(agreed[i]!=order[i])agreed[i]="";
+            }
+            if(agreed==null)return None;
+            for(int i=0;i<count;i++)if(!ink[i])agreed[i]="";
+            return agreed;
         }
 
         // Re-read each card on its own so one bad line cannot change how
@@ -423,12 +495,17 @@ namespace Tide
 
         private string[] ReadText(byte[] sheet, int count, int timeoutMs)
         {
+            return ReadText(sheet,count,timeoutMs,TileWidth,TileHeight);
+        }
+
+        private string[] ReadText(byte[] sheet,int count,int timeoutMs,int width,int height)
+        {
             string[] read = new string[count];
             using (var writer = new DataWriter())
             {
                 writer.WriteBytes(sheet);
                 using (var image = SoftwareBitmap.CreateCopyFromBuffer(writer.DetachBuffer(), BitmapPixelFormat.Gray8,
-                                                                         TileWidth, TileHeight * count, BitmapAlphaMode.Ignore))
+                                                                         width, height * count, BitmapAlphaMode.Ignore))
                 {
                     var completed = new TaskCompletionSource<bool>();
                     var operation = engine.RecognizeAsync(image);
@@ -438,12 +515,75 @@ namespace Tide
                         foreach (var word in line.Words)
                         {
                             var box = word.BoundingRect;
-                            int slot = (int)((box.Y + box.Height * .5) / TileHeight);
+                            int slot = (int)((box.Y + box.Height * .5) / height);
                             if (slot >= 0 && slot < count) read[slot] += word.Text;
                         }
                 }
             }
             return read;
+        }
+
+        // Stack's high contrast and interpolation can merge strokes in a
+        // short title. Read only unresolved slots from the original pixels,
+        // keeping the antialiased edges and excluding borders and type tags.
+        private static byte[] RawTitle(Bitmap band,Rectangle crop,int zoom)
+        {
+            if(!new Rectangle(Point.Empty,band.Size).Contains(crop))return null;
+            int width=crop.Width*zoom,ink=0;
+            var tile=new byte[width*crop.Height*zoom];
+            var row=new byte[crop.Width*4];
+            var data=band.LockBits(crop,ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+            try{
+                for(int y=0;y<crop.Height;y++){
+                    Marshal.Copy(IntPtr.Add(data.Scan0,y*data.Stride),row,0,row.Length);
+                    int start=y*zoom*width,pos=start;
+                    for(int x=1;x<row.Length;x+=4){
+                        if(row[x]>154)ink++;
+                        byte shade=(byte)Math.Max(0,210-row[x]);
+                        for(int k=0;k<zoom;k++)tile[pos++]=shade;
+                    }
+                    for(int k=1;k<zoom;k++)System.Buffer.BlockCopy(tile,start,tile,start+k*width,width);
+                }
+            }finally{band.UnlockBits(data);}
+            return ink>=24 ? tile : null;
+        }
+
+        private void RecoverTitles(Bitmap band,Size client,string[] ids)
+        {
+            var elapsed=Stopwatch.StartNew();
+            var centers=Anchors(client,ids.Length);
+            var region=Band(client);
+            int h=client.Height, zoom=Math.Max(1,(int)Math.Round(3240.0/h));
+            int width=(int)Math.Round(h*.26), height=(int)Math.Round(h/24.0);
+            int top=(int)Math.Round(h*.393)-region.Top;
+            var original=new HashSet<string>(ids);
+            for(int i=0;i<ids.Length;i++){
+                int bit=1<<i;
+                bool uncertain=(tentativeSlots&bit)!=0;
+                if(!uncertain && !String.IsNullOrEmpty(ids[i]))continue;
+                try{
+                    int left=centers[i].X-region.Left-width/2;
+                    var tile=RawTitle(band,new Rectangle(left,top,width,height),zoom);
+                    if(tile==null)continue;
+                    int remaining=260-(int)elapsed.ElapsedMilliseconds;
+                    if(remaining<=0)break;
+                    string key=Clean(ReadText(tile,1,remaining,width*zoom,height*zoom)[0]),id;
+                    if(!titles.TryGetValue(key,out id) || id=="" || IsPentakillId(id))continue;
+                    if(!String.IsNullOrEmpty(ids[i])){
+                        if(id!=ids[i])continue;
+                    }else{
+                        if(original.Contains(id))continue;
+                        int other=Array.IndexOf(ids,id);
+                        if(other>=0){ids[other]="";original.Add(id);continue;}
+                        ids[i]=id;
+                    }
+                    // Exact independent readings use the same conflict check
+                    // as ReadSeparately. A missing '!' still needs a unique icon.
+                    if(titles.ContainsKey(key+"!"))tentativeSlots|=bit;
+                    else tentativeSlots&=~bit;
+                }catch(TimeoutException){break;}
+                 catch(Exception){continue;}
+            }
         }
 
         private string[] Recognize(byte[] sheet, int count, string[] kept, int height)
@@ -481,7 +621,7 @@ namespace Tide
                 }
             if(exact==0)return None;
             int refine=exact>=2 ? tentativeSlots & (height<=900 ? -1 : longTitles) : 0;
-            if(canCheckIcons && (seen.Count<count || refine!=0))RetryMissing(sheet,ids,seen,refine,longTitles);
+            if(canCheckIcons && !IsPentakill(ids) && (seen.Count<count || refine!=0))RetryMissing(sheet,ids,seen,refine,longTitles);
             return ids;
         }
 

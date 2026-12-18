@@ -96,6 +96,25 @@ class HeldIconDelta
                 Check(reader.MatchNew(bg, size, offer, empty, before) == null, "same glyph brightened");
             }
         }
+        // A map skill and an earlier shared glyph already occupy two cells.
+        // Closing the panel alone is not evidence. A new glyph can be unique
+        // within the current offer even when other rounds use the same icon.
+        var game = new Size(1920,1080);
+        using (var bg = Canvas(game))
+        {
+            var roi = HeldIconReader.Area(game);
+            Stamp(bg,"3170",512-roi.X,982-roi.Y,41);
+            Stamp(bg,"2043",558-roi.X,982-roi.Y,41);
+            var before = HeldIconReader.Baseline(bg,game);
+            string[] cards = {"1403","1068","1311"};
+            Check(reader.MatchNew(bg,game,cards,empty,before)==null,"minimized offer over existing picks");
+            foreach(string id in cards)
+                using(var after=(Bitmap)bg.Clone())
+                {
+                    Stamp(after,id,512-roi.X,1028-roi.Y,41);
+                    Check(reader.MatchNew(after,game,cards,empty,before)==id,"confirmed gold card "+id);
+                }
+        }
         // A dim glyph over a bright HUD element can move when the HUD reflows.
         var small = new Size(1280, 720);
         using (var bg = Canvas(small))

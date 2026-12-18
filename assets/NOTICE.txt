@@ -8,3 +8,7 @@ https://game.gtimg.cn/images/lol/act/img/item/
 https://game.gtimg.cn/images/lol/act/img/spell/
 
 召唤师技能图标来自上述腾讯公开资料。浮窗图集与头像匹配特征由本地游戏图标生成。
+
+五杀乐队专项统计由 AramHex（czgreat/aramhex-data）提供。已筛选四项技能强化的国服常规模式胜率、场次和小样本标记并转换格式。按 CC BY-NC 4.0 署名，仅限非商业使用。
+https://github.com/czgreat/aramhex-data
+https://creativecommons.org/licenses/by-nc/4.0/

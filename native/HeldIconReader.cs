@@ -8,8 +8,8 @@ using System.Web.Script.Serialization;
 
 namespace Tide
 {
-    // The caller supplies only the visible HUD crop, after an offer disappears.
-    // A positive result is evidence for that offer, never a list of owned items.
+    // Examine the caller's HUD crops only. Offer checks and independent
+    // slot recovery use separate evidence and never retain screen images.
     internal sealed class HeldIconReader
     {
         private const int Source = 50, Grid = 24;
@@ -414,6 +414,110 @@ namespace Tide
                     if (before[pos] < 105 && after[pos] - before[pos] >= 70) ++fresh;
                 }
             return strokes >= 8 && fresh * 5 >= strokes * 4 ? found : null;
+        }
+
+        // HUD slots are anchored to the bottom center, independently of the
+        // offer. Cache just the atlas templates for the current HUD scale.
+        private sealed class SlotTemplate
+        {
+            internal string Id;
+            internal int Side;
+            internal int[] Points;
+            internal float[] Model;
+        }
+        private List<SlotTemplate> slotTemplates;
+        private int slotSide, slotStride;
+
+        private void PrepareSlots(int side, int width)
+        {
+            if (slotTemplates != null && slotSide == side && slotStride == width) return;
+            var templates = new List<SlotTemplate>();
+            foreach (var pair in icons)
+            {
+                Icon icon = pair.Value;
+                if (!icon.Unique || !icon.BrightStrokes) continue;
+                for (int s = side - 1; s <= side + 1; ++s)
+                {
+                    byte[] tile = Resize(icon.Alpha, s);
+                    int[] points = Probes(tile, s, width);
+                    float[] model = Normalized(tile);
+                    if (points != null && model != null)
+                        templates.Add(new SlotTemplate { Id = pair.Key, Side = s, Points = points, Model = model });
+                }
+            }
+            slotSide = side;
+            slotStride = width;
+            slotTemplates = templates;
+        }
+
+        private string ReadSlot(byte[] image, int width, int cx, int cy, int radius)
+        {
+            SlotTemplate best = null;
+            int origin = 0;
+            double score = .97;
+            foreach (SlotTemplate template in slotTemplates)
+            {
+                int s = template.Side;
+                int[] p = template.Points;
+                for (int y = cy - s / 2 - radius; y <= cy - s / 2 + radius; ++y)
+                    for (int x = cx - s / 2 - radius; x <= cx - s / 2 + radius; ++x)
+                    {
+                        int start = y * width + x;
+                        if (image[start] > 110 || image[start + s - 1] > 110 ||
+                            image[start + p[0]] < 144 || image[start + p[1]] < 112 ||
+                            image[start + p[2]] < 112 || image[start + p[3]] < 112 ||
+                            image[start + p[4]] < 112) continue;
+                        if (!Plausible(image, start, width, s, template.Model, false)) continue;
+                        double value = Correlation(image, start, width, s, template.Model);
+                        if (value <= score) continue;
+                        best = template;
+                        origin = start;
+                        score = value;
+                    }
+            }
+            if (best == null || !ClearWinner(icons[best.Id], image, origin, width, best.Side, score)) return null;
+            return best.Id;
+        }
+
+        // Read only the six held-augment cells, in row-major order. Preserve
+        // holes so the next observation has to agree at the very same slot.
+        internal string[] ReadSlots(Bitmap crop, Size gameSize)
+        {
+            var result = new string[6];
+            int h = gameSize.Height;
+            if (crop == null || h < 600 || h > 8640 || gameSize.Width < 720 ||
+                crop.Size != Area(gameSize).Size) return result;
+            int scale = (h + 2159) / 2160;
+            double unit = h / 1080.0;
+            int side = (int)Math.Round(41 * unit / scale);
+            int radius = Math.Max(1, (int)Math.Round(2 * unit / scale));
+            int pad = (side + 2) / 2 + radius + 1;
+            Rectangle area = Area(gameSize);
+            int x0 = (int)Math.Round(gameSize.Width / 2.0 - 428 * unit) - area.X;
+            int y0 = (int)Math.Round(1002 * unit) - area.Y;
+            int width = 2 * pad + (int)Math.Ceiling(92 * unit / scale);
+            int height = 2 * pad + (int)Math.Ceiling(46 * unit / scale);
+            var box = new Rectangle(x0 - pad * scale, y0 - pad * scale, width * scale, height * scale);
+            if (!new Rectangle(Point.Empty, crop.Size).Contains(box)) return result;
+            byte[] image;
+            using (var block = crop.Clone(box, PixelFormat.Format32bppArgb))
+                image = Gray(block, scale, width, height);
+            PrepareSlots(side, width);
+            for (int i = 0; i < result.Length; ++i)
+            {
+                int x = pad + (int)Math.Round((i % 3) * 46 * unit / scale);
+                int y = pad + (int)Math.Round((i / 3) * 46 * unit / scale);
+                result[i] = ReadSlot(image, width, x, y, radius);
+            }
+            // A repeated ID cannot establish which cell is trustworthy.
+            for (int i = 0; i < result.Length; ++i)
+            {
+                string id = result[i];
+                if (id == null) continue;
+                for (int j = i + 1; j < result.Length; ++j)
+                    if (result[j] == id) result[i] = result[j] = null;
+            }
+            return result;
         }
 
         // The caller has independently identified the full tooltip title.

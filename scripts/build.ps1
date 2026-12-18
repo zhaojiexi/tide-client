@@ -144,6 +144,8 @@ try {
         }
         Add-SiteFile $data.FullName 'data/stats.json'
         Add-SiteFile (Join-Path $root 'data\manifest.json') 'data/manifest.json'
+        $pentakill = Join-Path $root 'data\pentakill.json'
+        if ([IO.File]::Exists($pentakill)) { Add-SiteFile $pentakill 'data/pentakill.json' }
         Add-SiteFile (Join-Path $stage 'LICENSE.txt') 'LICENSES/WebView2/LICENSE.txt'
         Add-SiteFile (Join-Path $stage 'NOTICE.txt') 'LICENSES/WebView2/NOTICE.txt'
     } finally { $site.Dispose() }
