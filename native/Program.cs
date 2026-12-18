@@ -17,6 +17,7 @@ namespace Tide
         internal static readonly string Version = Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
         internal static string AppHome, SiteDirectory, SdkDirectory, ScreenshotPath;
         internal static bool SmokeTest;
+        private static readonly object SmokeLogGate = new object();
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
@@ -68,7 +69,12 @@ namespace Tide
 
         internal static void SmokeLog(string text)
         {
-            if (SmokeTest) File.AppendAllText(Path.Combine(AppHome, "smoke.log"), text + Environment.NewLine);
+            if (!SmokeTest) return;
+            lock (SmokeLogGate)
+            {
+                try { File.AppendAllText(Path.Combine(AppHome, "smoke.log"), text + Environment.NewLine); }
+                catch (IOException) { /* Diagnostics must not interrupt a data update. */ }
+            }
         }
 
         internal static void ShowFailure(Exception error)

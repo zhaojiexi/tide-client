@@ -251,9 +251,12 @@ namespace Tide
         {
             Uri uri = new Uri(Source);
             if (uri.Host != "github.com") return new[] { Source + "/-/raw/main/data/" };
+            // The two valid GitHub branch URLs may have independently cached responses.
+            string raw = "https://raw.githubusercontent.com" + uri.AbsolutePath;
             return new[] {
-                "https://raw.githubusercontent.com" + uri.AbsolutePath + "/main/data/",
-                "https://cdn.jsdelivr.net/gh" + uri.AbsolutePath + "@main/data/"
+                raw + "/refs/heads/main/data/",
+                "https://cdn.jsdelivr.net/gh" + uri.AbsolutePath + "@main/data/",
+                raw + "/main/data/"
             };
         }
 
