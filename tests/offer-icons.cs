@@ -47,9 +47,116 @@ class OfferIcons
             g.Clear(Color.FromArgb(38,39,52));
             g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
             for(int i=0;i<ids.Length;i++)
-                g.DrawString(names[ids[i]],font,Brushes.Ivory,centers[i].X-rect.X,(float)(size.Height*.41-rect.Y),fmt);
+                if(!String.IsNullOrEmpty(ids[i]))
+                    g.DrawString(names[ids[i]],font,Brushes.Ivory,centers[i].X-rect.X,(float)(size.Height*.41-rect.Y),fmt);
         }
         return img;
+    }
+    // Deliberately suppress one line of the batch OCR. This exercises the
+    // original title pixels and atlas even on PCs with another OCR version.
+    static void RetryCase(string root,Size size,string[] cards,int slot,string retryText,string glyph,bool accept)
+    {
+        string[] words=cards.Select(id=>names[id]).ToArray();
+        words[slot]=null;
+        int batches=0,retries=0;
+        byte[] original=null;
+        var probe=new CardReader(names,(sheet,count,timeout)=>{
+            if(count!=1){
+                Check(count==cards.Length,"Wrong batch layout");
+                batches++;original=(byte[])sheet.Clone();
+                return (string[])words.Clone();
+            }
+            retries++;
+            Check(timeout>0 && timeout<=300,"Single-title OCR exceeded its budget");
+            const int width=464,height=112;
+            Check(original!=null && sheet.Length==width*height,"Retry was not an isolated title");
+            int ink=0;
+            for(int y=0;y<height;y++){
+                int sy=(int)Math.Round((y-height/2)/1.25)+height/2;
+                for(int x=0;x<width;x++){
+                    int sx=(int)Math.Round((x-width/2)/1.25)+width/2;
+                    byte expected=original[(slot*height+sy)*width+sx];
+                    Check(sheet[y*width+x]==expected,"Retry changed source slot or zoom factor");
+                    if(expected<128)ink++;
+                }
+            }
+            Check(ink>0,"Missing ink in retry crop");
+            if(retryText==null)throw new TimeoutException();
+            return new[]{retryText};
+        });
+        string[] icons=(string[])cards.Clone();icons[slot]=glyph;
+        string[] pending=(string[])cards.Clone();pending[slot]="";
+        using(var band=Titles(size,cards))
+        using(var strip=Icons(size,icons)){
+            var provisional=probe.Read(band,size);
+            Check(provisional.SequenceEqual(pending) && probe.NeedsIconCheck,"Retry leaked without icon confirmation or damaged an exact slot");
+            var result=probe.VerifyIcons(strip,size,provisional,root);
+            Check(result.SequenceEqual(accept?cards:pending),"Unexpected retry decision for slot "+slot+" / icon "+glyph+" / title "+retryText);
+            Check(probe.Read(band,size).SequenceEqual(result) && !probe.NeedsIconCheck,"Retry result was not cached");
+            Check(batches==1 && retries==1,"Unchanged titles repeated batch or single OCR");
+            if(accept){
+                probe.ForgetOffer();
+                Check(probe.Read(band,size,false).SequenceEqual(pending) && !probe.NeedsIconCheck && batches==2 && retries==1,"Retried without usable icon data");
+                var recheck=probe.Read(band,size);
+                Check(probe.VerifyIcons(strip,size,recheck,root).SequenceEqual(cards) && batches==3 && retries==2,"Re-enabled icon data did not recheck the title");
+                probe.ForgetOffer();
+                Check(probe.Read(band,size).SequenceEqual(pending) && batches==4 && retries==3,"Manual rescan did not recheck the title");
+            }
+        }
+    }
+    static void DuplicateRetries(string root,Size size)
+    {
+        // Both icons deliberately agree with the duplicate. Neither newly
+        // read ID can own the slot, even when the art would support either.
+        var pending=new[]{"3132","","","1058"};
+        int retries=0;
+        var probe=new CardReader(names,(sheet,count,timeout)=>{
+            if(count==4)return new[]{names["3132"],null,null,names["1058"]};
+            retries++;
+            return new[]{"大腕"};
+        });
+        using(var band=Titles(size,new[]{"3132","3018","3081","1058"}))
+        using(var strip=Icons(size,new[]{"3132","3018","3018","1058"})){
+            var result=probe.VerifyIcons(strip,size,probe.Read(band,size),root);
+            Check(retries==2 && result.SequenceEqual(pending),"Duplicate retry IDs must both be rejected");
+            Check(probe.Read(band,size).SequenceEqual(pending) && retries==2 && !probe.NeedsIconCheck,"Duplicate retry result was not cached");
+        }
+    }
+    static void RetryChecks(string root,Size size)
+    {
+        var cards=new[]{"3132","3018","3081","1058"};
+        RetryCase(root,size,cards,1,"大腕","3018",true);
+        RetryCase(root,size,new[]{"3018","3132","3081"},0,"大腕","3018",true);
+        RetryCase(root,size,cards,1,"大腕","3132",false); // conflicting icon
+        RetryCase(root,size,cards,1,"大腕","",false); // absent icon
+        RetryCase(root,size,cards,2,"命运之武器","3081",false); // shared artwork
+        RetryCase(root,size,cards,1,"大力","3018",false); // different real short title
+        RetryCase(root,size,cards,1,"大","3018",false);
+        RetryCase(root,size,cards,1,"王冠之重","3132",false); // already in slot zero
+        RetryCase(root,size,cards,1,"","3018",false);
+        RetryCase(root,size,cards,1,null,"3018",false); // timeout
+        DuplicateRetries(root,size);
+        // A blank patch, no known batch title or a fully recognized offer
+        // must not cause a second call to OCR.
+        int calls=0;
+        var words=cards.Select(id=>names[id]).ToArray();
+        var probe=new CardReader(names,(sheet,count,timeout)=>{
+            calls++;Check(count==4,"Unnecessary isolated OCR job");return (string[])words.Clone();
+        });
+        using(var band=Titles(size,cards)){
+            Check(probe.Read(band,size).SequenceEqual(cards),"Clean offer lost an exact title");
+            probe.ForgetOffer();words[0]="王冠之力";
+            Check(probe.Read(band,size).SequenceEqual(new[]{"","3018","3081","1058"}),"Approximate title should wait for its icon without a second OCR call");
+            probe.ForgetOffer();words=new string[4];
+            Check(probe.Read(band,size).Length==0,"Offer accepted without any exact title");
+        }
+        probe.ForgetOffer();
+        words=new[]{names["3132"],"",names["3081"],names["1058"]};
+        using(var band=Titles(size,new[]{"3132","","3081","1058"})){
+            Check(probe.Read(band,size).SequenceEqual(new[]{"3132","","3081","1058"}),"Blank title patch should remain blank");
+        }
+        Check(calls==4,"Unexpected batch OCR call count");
+        Console.WriteLine("PASS isolated 1.25x retry, exact names, icon evidence, timeout, cache and rescan");
     }
     [MTAThread]
     static int Main(string[] args)
@@ -94,6 +201,7 @@ class OfferIcons
             }
         }
         var screen=new Size(1920,1080);
+        RetryChecks(root,screen);
         var reader=new CardReader(names);
         using(var band=Titles(screen,ids))
         using(var conflicting=Icons(screen,new[]{"3132","3132","3081"})){
@@ -129,7 +237,7 @@ class OfferIcons
         // Count those separately from misidentification and layout failures.
         if(!reader.Status.Contains("安装") && !reader.Status.Contains("无法启动")){
             string[] set={"3018","3132","3081","1058"};
-            int correct=0, blankSlots=0;
+            int correct=0, blankSlots=0, shortConfirmed=0;
             foreach(int height in new[]{720,1080,1440}){
                 var size=new Size(height*16/9,height);
                 for(int shift=0;shift<4;shift++){
@@ -137,20 +245,23 @@ class OfferIcons
                     reader.ForgetOffer();
                     using(var band=Titles(size,cards))
                     using(var strip=Icons(size,cards)){
-                        var result=reader.VerifyIcons(strip,size,reader.Read(band,size),root);
+                        var first=reader.Read(band,size);
+                        var result=reader.VerifyIcons(strip,size,first,root);
                         Console.WriteLine("Four cards {0}p expected [{1}] read [{2}]",height,String.Join(",",cards),String.Join(",",result));
                         Check(result.Length==4,"Four-card layout was not detected");
                         for(int i=0;i<4;i++){
                             if(String.IsNullOrEmpty(result[i])){blankSlots++;continue;}
                             Check(result[i]==cards[i],"Wrong ID on a four-card offer");
+                            if(result[i]=="3018" && String.IsNullOrEmpty(first[i]))shortConfirmed++;
                             correct++;
                         }
                         Check(result.Count(id=>!String.IsNullOrEmpty(id))>=2,"Not enough titles to show an offer");
-                        Check(reader.Read(band,size).SequenceEqual(result),"Unstable four-card observations");
+                        Check(reader.Read(band,size).SequenceEqual(result) && !reader.NeedsIconCheck,"Unstable four-card observations");
                     }
                 }
             }
             Console.WriteLine("Four cards: correct={0}, blank={1}, wrong=0",correct,blankSlots);
+            Console.WriteLine("Short title 3018 recovered after icon confirmation: {0}",shortConfirmed);
         }
         atlas.Dispose();
         Console.WriteLine("Offer cross-check passed");

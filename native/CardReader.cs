@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
@@ -19,26 +20,31 @@ namespace Tide
         private const int TileWidth = 464, TileHeight = 112;
         private readonly Dictionary<string, string> titles = new Dictionary<string, string>();
         private readonly OcrEngine engine;
+        private readonly Func<byte[],int,int,string[]> readText;
         private ulong fingerprint;
+        private bool canCheckIcons;
         private string[] previous;
-        private int approximateSlots;
+        // Approximate text and second-pass text both require a unique icon.
+        private int tentativeSlots;
         private OfferIconReader icons;
         private string[] checkedTitles, checkedSlots;
-        private int checkedApproximate;
+        private int checkedTentative;
         private Size checkedSize;
         internal bool NeedsIconCheck { get; private set; }
         private static readonly string[] None = new string[0];
         internal string Status { get; private set; }
 
-        internal CardReader(Dictionary<string, string> names)
+        internal CardReader(Dictionary<string, string> names, Func<byte[],int,int,string[]> ocr=null)
         {
             foreach (var pair in names)
             {
                 string key = Clean(pair.Value);
                 if (key.Length != 0) titles[key] = titles.ContainsKey(key) ? "" : pair.Key;
             }
+            if (ocr != null) { readText=ocr; return; }
             try { engine = OcrEngine.TryCreateFromLanguage(new Language("zh-CN")); }
             catch (Exception) { Status = "无法启动 Windows 中文文字识别"; return; }
+            if (engine != null) readText=ReadText;
             Status = engine == null ? "请安装 Windows 简体中文 OCR 语言包" : "等待选牌";
         }
 
@@ -173,14 +179,13 @@ namespace Tide
         private string[] ReuseIcons(Size client)
         {
             if(previous.Length==0){checkedTitles=checkedSlots=null;return None;}
-            if(checkedTitles!=null && checkedSize==client && checkedApproximate==approximateSlots
+            if(canCheckIcons && checkedTitles!=null && checkedSize==client && checkedTentative==tentativeSlots
                && Same(checkedTitles,previous))
                 return (string[])checkedSlots.Clone();
-            NeedsIconCheck=true;
-            // A missing atlas or a failed capture must never turn tentative
-            // one-character OCR corrections into confirmed offers.
+            NeedsIconCheck=canCheckIcons;
+            // Never expose a retry if the atlas or the icon capture is missing.
             var exact=(string[])previous.Clone();
-            for(int i=0;i<exact.Length;i++)if((approximateSlots&(1<<i))!=0)exact[i]="";
+            for(int i=0;i<exact.Length;i++)if((tentativeSlots&(1<<i))!=0)exact[i]="";
             return exact;
         }
 
@@ -196,16 +201,17 @@ namespace Tide
             if(!NeedsIconCheck || previous==null || ids==null || ids.Length!=previous.Length ||
                strip==null || strip.Size!=IconBand(client).Size)return ids;
             if(icons==null)icons=new OfferIconReader(siteDirectory);
-            checkedSlots=icons.Verify(strip,client,previous,approximateSlots);
-            checkedSize=client; checkedTitles=(string[])previous.Clone(); checkedApproximate=approximateSlots;
+            checkedSlots=icons.Verify(strip,client,previous,tentativeSlots);
+            checkedSize=client; checkedTitles=(string[])previous.Clone(); checkedTentative=tentativeSlots;
             NeedsIconCheck=false;
             return (string[])checkedSlots.Clone();
         }
 
-        internal string[] Read(Bitmap band, Size client)
+        internal string[] Read(Bitmap band, Size client, bool iconsCurrent=true)
         {
             NeedsIconCheck=false;
-            if (engine == null) return None;
+            if (readText == null) return None;
+            if (canCheckIcons != iconsCurrent) { ForgetOffer(); canCheckIcons=iconsCurrent; }
             if (band == null || client.Height < 480 || band.Size != Band(client).Size)
             {
                 Status = "选牌识别区域不可用";
@@ -251,7 +257,7 @@ namespace Tide
             }
         }
 
-        private string[] Recognize(byte[] sheet, int count)
+        private string[] ReadText(byte[] sheet, int count, int timeoutMs)
         {
             string[] read = new string[count];
             using (var writer = new DataWriter())
@@ -263,7 +269,7 @@ namespace Tide
                     var completed = new TaskCompletionSource<bool>();
                     var operation = engine.RecognizeAsync(image);
                     operation.Completed = (op, status) => completed.TrySetResult(true);
-                    if (!completed.Task.Wait(5000)) { operation.Cancel(); throw new TimeoutException(); }
+                    if (!completed.Task.Wait(timeoutMs)) { operation.Cancel(); throw new TimeoutException(); }
                     foreach (var line in operation.GetResults().Lines)
                         foreach (var word in line.Words)
                         {
@@ -273,18 +279,74 @@ namespace Tide
                         }
                 }
             }
+            return read;
+        }
+
+        private string[] Recognize(byte[] sheet, int count)
+        {
+            string[] read=readText(sheet,count,5000);
             var ids = new string[count];
-            approximateSlots=0;
+            tentativeSlots=0;
             var seen = new HashSet<string>();
             int exact = 0;
             for (int i = 0; i < count; ++i)
             {
                 string key = Clean(read[i]);
                 if (titles.TryGetValue(key, out ids[i])) { if (ids[i].Length > 0) ++exact; }
-                else { ids[i] = Approximate(key); approximateSlots |= 1 << i; }
+                else { ids[i] = Approximate(key); tentativeSlots |= 1 << i; }
                 if (ids[i].Length > 0 && !seen.Add(ids[i])) return None;
             }
-            return exact > 0 ? ids : None;
+            if(exact==0)return None;
+            if(canCheckIcons && seen.Count<count)RetryMissing(sheet,ids,seen);
+            return ids;
+        }
+
+        // Windows OCR sometimes drops a whole short line when reading the
+        // stack. Enlarge only the missing row in memory, centered at 1.25x.
+        private static byte[] ZoomTitle(byte[] sheet,int slot)
+        {
+            const int cx=TileWidth/2, cy=TileHeight/2;
+            int offset=slot*TileWidth*TileHeight;
+            int ink=0;
+            for(int i=offset;i<offset+TileWidth*TileHeight && ink<24;i++)
+                if(sheet[i]<128)ink++;
+            if(ink<24)return null;
+            var tile=new byte[TileWidth*TileHeight];
+            for(int y=0;y<TileHeight;y++){
+                int row=offset+(cy+(int)Math.Round((y-cy)/1.25))*TileWidth;
+                for(int x=0;x<TileWidth;x++)
+                    tile[y*TileWidth+x]=sheet[row+cx+(int)Math.Round((x-cx)/1.25)];
+            }
+            return tile;
+        }
+
+        private void RetryMissing(byte[] sheet,string[] ids,HashSet<string> original)
+        {
+            // One shared deadline for the entire offer. Failures are local:
+            // preserve all titles already read, even if the OCR service stalls.
+            var elapsed=Stopwatch.StartNew();
+            for(int slot=0;slot<ids.Length;slot++){
+                if(!String.IsNullOrEmpty(ids[slot]))continue;
+                byte[] tile=ZoomTitle(sheet,slot);
+                if(tile==null)continue;
+                int remaining=300-(int)elapsed.ElapsedMilliseconds;
+                if(remaining<=0)break;
+                try{
+                    string id;
+                    string key=Clean(readText(tile,1,remaining)[0]);
+                    if(!titles.TryGetValue(key,out id) || id.Length==0 || original.Contains(id))continue;
+                    int other=Array.IndexOf(ids,id);
+                    if(other>=0){
+                        // Two retries suggest the same ID: neither slot is reliable.
+                        ids[other]="";
+                        original.Add(id);
+                        continue;
+                    }
+                    ids[slot]=id;
+                    tentativeSlots |= 1<<slot;
+                } catch(TimeoutException){break;}
+                  catch(Exception){continue;}
+            }
         }
 
         private static string Clean(string raw)

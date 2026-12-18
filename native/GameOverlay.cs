@@ -25,6 +25,7 @@ namespace Tide
         private readonly Stopwatch clock=Stopwatch.StartNew();
         private readonly List<PassiveLabel> labels=new List<PassiveLabel>();
         private RescanButton rescanButton;
+        private const int CardAttempts=4;
         private int refreshRemaining;
         private const int HeroAttempts=4;
         private int heroRemaining;
@@ -216,7 +217,7 @@ namespace Tide
             recovery.Trigger(clock.ElapsedMilliseconds,true);
             prior=visible=new string[0]; misses=0;
             expanded=false; exitAt=0; lastRendered=null;
-            refreshRemaining=4; feedback="正在识别卡牌"; feedbackUntil=0;
+            refreshRemaining=CardAttempts; feedback="正在识别卡牌"; feedbackUntil=0;
             nextScan=clock.ElapsedMilliseconds+65;
         }
         private void AcceptOffer(string[] cards)
@@ -359,7 +360,7 @@ namespace Tide
         private async void Scan(IntPtr window,Rectangle area,int mode,bool hud,int token,bool cards)
         {
             scanning=true;
-            bool refresh=refreshRemaining>0;
+            bool refresh=refreshRemaining>0, firstRefresh=refreshRemaining==CardAttempts;
             bool requested=heroRemaining>0, forget=heroRemaining==HeroAttempts;
             bool checkPlayer=requested || (!manual && inLobby && clock.ElapsedMilliseconds-lastLobby<5000);
             string[] held=opt.held??new string[0];
@@ -390,8 +391,8 @@ namespace Tide
                     }
                     if(cards){
                         if(reader==null)reader=new CardReader(names);
-                        if(refresh)reader.ForgetOffer();
-                        using(var band=Crop(window,area,CardReader.Band(area.Size)))offer=reader.Read(band,area.Size);
+                        if(firstRefresh)reader.ForgetOffer();
+                        using(var band=Crop(window,area,CardReader.Band(area.Size)))offer=reader.Read(band,area.Size,data.IconsCurrent);
                         if(data.IconsCurrent && reader.NeedsIconCheck){
                             try{
                                 using(var icons=Crop(window,area,CardReader.IconBand(area.Size)))
