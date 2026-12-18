@@ -330,6 +330,7 @@ namespace Tide
             }
             if(mode==2) {
                 var anchors=CardReader.Anchors(size,3);
+                var best=art.Data.BestCards(hero,cards,opt.stage);
                 int width=(int)(h*.285f);
                 Label(g,"海克斯选择",0,h*.056f,w,37,23,White,true,1);
                 for(int i=0;i<cards.Length;i++){
@@ -343,7 +344,7 @@ namespace Tide
                     var detail=(Dictionary<string,object>)art.Data.Augments[id];
                     string rarity=detail["rarity"].ToString();
                     Label(g,rarity=="prismatic"?"棱彩":rarity=="gold"?"金色":"银色",x,h*.54f,width,25,14,Gold,false,1);
-                    using(var tag=art.Badge(hero,id,opt,s)) g.DrawImageUnscaled(tag,LabelLayout.AtCard(anchors[i],size,tag.Size));
+                    using(var tag=art.Badge(hero,id,opt,s,best[i])) g.DrawImageUnscaled(tag,LabelLayout.AtCard(anchors[i],size,tag.Size));
                     if(id==OverlayData.Destiny)
                         using(var hint=art.DestinyHint(hero,LabelLayout.HintScale(size)))
                             g.DrawImageUnscaled(hint,LabelLayout.AtDestiny(anchors[i],size,hint.Size));

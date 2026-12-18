@@ -107,7 +107,7 @@ try {
             $anchors=$reader.GetMethod('Anchors',$static).Invoke($null,@($size,$count))
             $right=0
             for ($i=0;$i -lt $count;$i++) {
-                $label=$badge.Invoke($art,@('517',[string](3170+$i),$scale))
+                $label=$badge.Invoke($art,@('517',[string](3170+$i),$scale,($i -eq 1)))
                 try {
                     $point=$layout.GetMethod('AtCard',$static).Invoke($null,@($anchors[$i],$size,$label.Size))
                     $bounds=[Drawing.Rectangle]::new($point,$label.Size)
@@ -126,7 +126,7 @@ try {
             foreach ($row in @(0,1)) {
                 for ($i=0;$i -lt 3;$i++) {
                     $hero=if ($row -eq 0 -or $i -eq 2) { '517' } else { '157' }
-                    $label=$badge.Invoke($art,@($hero,[string](3170+$i+$row),[single]1.15))
+                    $label=$badge.Invoke($art,@($hero,[string](3170+$i+$row),[single]1.15,($row -eq 0 -and $i -eq 1)))
                     try { $g.DrawImageUnscaled($label,(16+$i*255),(10+$row*80)) } finally { $label.Dispose() }
                 }
             }

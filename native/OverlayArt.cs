@@ -122,15 +122,19 @@ namespace Tide
             var choices = value as Map;
             if (choices == null || !choices.TryGetValue(id,out value)) return null;
             var row = value as object[];
-            if (row == null || row.Length < 2 || row.Length > 3 || (row.Length == 3 && !(row[2] is bool)) ||
-                !(row[1] is int) || (int)row[1] <= 0 ||
-                !(row[0] is decimal || row[0] is double || row[0] is int)) return null;
-            double rate = Rate(row[0]);
-            return rate >= 0 && rate <= 1 ? row : null;
+            if (!HasRate(row) || row.Length > 3 || (row.Length == 3 && !(row[2] is bool))) return null;
+            return row;
         }
         internal static int Count(object value) { return Convert.ToInt32(value); }
         internal static double Rate(object value) { return Convert.ToDouble(value); }
-        internal static string Pct(object value) { return (Rate(value) * 100).ToString("0.0", CultureInfo.InvariantCulture) + "%"; }
+        private static decimal DisplayPercent(object value, int digits)
+        {
+            return Decimal.Round(Convert.ToDecimal(value)*100m,digits,MidpointRounding.AwayFromZero);
+        }
+        internal static string Pct(object value, int digits=1)
+        {
+            return DisplayPercent(value,digits).ToString(digits==2?"0.00":"0.0",CultureInfo.InvariantCulture)+"%";
+        }
         internal static string Short(object value)
         {
             int n = Count(value);
@@ -152,6 +156,11 @@ namespace Tide
             return Rows(hero,"boots").Where(row=>Count(row[2])>=10000)
                 .OrderByDescending(row=>Rate(row[1])).ThenByDescending(row=>Count(row[2])).Take(4);
         }
+        private static bool HasRate(object[] row)
+        {
+            return row!=null && row.Length>=2 && row[1] is int && Count(row[1])>0 &&
+                (row[0] is decimal || row[0] is double || row[0] is int) && Rate(row[0])>=0 && Rate(row[0])<=1;
+        }
         internal object[] Card(string hero, string id, int round, out bool fallback)
         {
             fallback = false;
@@ -160,9 +169,29 @@ namespace Tide
             var rows = (Map)h["augments"];
             if (!rows.ContainsKey(id)) return null;
             var all = (object[])rows[id];
-            if (round > 0 && round < all.Length && all[round] != null) return (object[])all[round];
+            if (round > 0 && round < all.Length && HasRate(all[round] as object[])) return (object[])all[round];
             fallback = round > 0;
-            return (object[])all[0];
+            return all.Length>0 && HasRate(all[0] as object[]) ? (object[])all[0] : null;
+        }
+        // Rank the main numbers the player can see, not a pair, item, or a
+        // hidden decimal. A reroll may temporarily leave just one readable card.
+        internal bool[] BestCards(string hero,string[] ids,int round)
+        {
+            var best=new bool[ids.Length];
+            bool skill=CardReader.IsPentakill(ids);
+            var rates=new decimal?[ids.Length];
+            int available=0;
+            for(int i=0;i<ids.Length;i++){
+                bool fallback;
+                var row=skill?PentakillCard(hero,ids[i]):Card(hero,ids[i],round,out fallback);
+                if(row==null)continue;
+                rates[i]=DisplayPercent(row[0],skill?2:1);
+                available++;
+            }
+            if(available<2)return best;
+            decimal? high=rates.Max();
+            for(int i=0;i<ids.Length;i++)best[i]=rates[i]==high;
+            return best;
         }
         internal IEnumerable<string> Popular(string hero, int round)
         {
@@ -328,7 +357,36 @@ namespace Tide
                 }
             });
         }
-        internal Bitmap Badge(string hero,string id,OverlayOptions opt,float scale)
+        // Keep the winning label inside the normal badge bounds so a new
+        // winner never shifts the labels or covers more of the game icon.
+        private static void LeadingRate(Graphics g,int height,string pct,string games,bool skill)
+        {
+            var ink=Color.FromArgb(38,24,5);
+            int bar=skill?30:28;
+            using(var shape=Shape(1.5f,1.5f,187,height-3,8))
+            using(var shade=new SolidBrush(Color.FromArgb(254,35,26,14)))
+            using(var band=new LinearGradientBrush(new Rectangle(0,0,190,bar),
+                Color.FromArgb(255,238,144),Color.FromArgb(255,181,49),LinearGradientMode.Vertical))
+            using(var edge=new Pen(Color.FromArgb(255,221,98),2.5f))
+            using(var brush=new SolidBrush(ink)){
+                g.FillPath(shade,shape);
+                var saved=g.Save();
+                g.SetClip(shape,CombineMode.Intersect);
+                g.FillRectangle(band,0,0,190,bar);
+                g.Restore(saved);
+                g.DrawPath(edge,shape);
+                // Vector crown remains legible without any font glyph fallback.
+                saved=g.Save();
+                g.TranslateTransform(9,bar/2-7);
+                g.FillPolygon(brush,new[]{new Point(0,2),new Point(5,6),new Point(9,0),
+                    new Point(13,6),new Point(18,2),new Point(16,12),new Point(2,12)});
+                g.FillRectangle(brush,2,13,14,2);
+                g.Restore(saved);
+            }
+            Text(g,pct,27,0,skill?88:79,bar,skill?20:22,ink,true,1);
+            Text(g,games,skill?114:105,1,skill?69:78,bar-1,games.Length>=9?11:12,ink,true,1);
+        }
+        internal Bitmap Badge(string hero,string id,OverlayOptions opt,float scale,bool best=false)
         {
             bool fallback;
             object[] row=Data.Card(hero,id,opt.stage,out fallback);
@@ -339,32 +397,38 @@ namespace Tide
                 .OrderByDescending(r=>OverlayData.Count(r[3])).FirstOrDefault();
             int height=pair==null?51:73;
             return Tile(190,height,scale,g=>{
-                Box(g,1,1,188,height-2,8,Color.FromArgb(240,10,19,29),Color.FromArgb(123,181,183));
+                if(!best || row==null)Box(g,1,1,188,height-2,8,Color.FromArgb(240,10,19,29),Color.FromArgb(123,181,183));
                 if(row==null) { Text(g,"暂无统计",4,0,182,height,15,Gray,true,1);return; }
                 string stage=opt.stage==0||fallback?"综合":"第 "+opt.stage+" 轮";
                 string n=OverlayData.Short(row[1])+" 场";
-                Text(g,OverlayData.Pct(row[0]),8,1,94,29,20,Mint,true,1);
-                Text(g,n,98,4,85,24,12,White,false,1);
-                Text(g,stage+"  ·  "+Data.Aug(id),6,26,178,21,12,Gray,false,1);
+                if(best)LeadingRate(g,height,OverlayData.Pct(row[0]),n,false);
+                else {
+                    Text(g,OverlayData.Pct(row[0]),8,1,94,29,20,Mint,true,1);
+                    Text(g,n,98,4,85,24,12,White,false,1);
+                }
+                Text(g,stage+"  ·  "+Data.Aug(id),6,best?28:26,178,21,12,best?White:Gray,false,1);
                 if(pair!=null) Text(g,"搭配 "+OverlayData.Pct(pair[2])+"  ·  "+OverlayData.Short(pair[3])+" 场",6,47,178,22,12,Gold,true,1);
             });
         }
-        internal Bitmap PentakillBadge(string hero,string id,float scale)
+        internal Bitmap PentakillBadge(string hero,string id,float scale,bool best=false)
         {
             string skill = CardReader.PentakillLabel(id);
             var row = Data.PentakillCard(hero,id);
             bool small = row!=null && row.Length==3 && (bool)row[2];
             return Tile(190,56,scale,g=>{
-                Box(g,1,1,188,54,8,Color.FromArgb(248,10,19,29),Color.FromArgb(193,158,90));
+                if(!best || row==null)Box(g,1,1,188,54,8,Color.FromArgb(248,10,19,29),Color.FromArgb(193,158,90));
                 if(row==null){
                     string status = Data.Hero(hero)==null ? "等待确认英雄" : "暂无专项统计";
                     Text(g,status,4,2,182,29,15,White,true,1);
                 } else {
-                    string pct = (OverlayData.Rate(row[0])*100).ToString("0.00",CultureInfo.InvariantCulture)+"%";
+                    string pct = OverlayData.Pct(row[0],2);
                     int n = (int)row[1];
                     string games = (n<1000000 ? n.ToString("N0",CultureInfo.InvariantCulture) : OverlayData.Short(n))+" 场";
-                    Text(g,pct,3,1,105,31,21,Mint,true,1);
-                    Text(g,games,105,3,80,28,n>=100000 ? 12 : 14,White,true,1);
+                    if(best)LeadingRate(g,56,pct,games,true);
+                    else {
+                        Text(g,pct,3,1,105,31,21,Mint,true,1);
+                        Text(g,games,105,3,80,28,n>=100000 ? 12 : 14,White,true,1);
+                    }
                 }
                 Text(g,small ? "小样本" : "国服综合",7,29,86,22,13,small?Gold:Gray,small,1);
                 Text(g,skill,93,29,89,22,14,Gold,true,1);

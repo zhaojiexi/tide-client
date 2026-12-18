@@ -744,10 +744,11 @@ namespace Tide
             }
             if(kind==2 && opt.cards && current!=null && misses==0 && visible.Length>=3){
                 var points=CardReader.Anchors(bounds.Size,visible.Length);
+                var best=data.BestCards(current,visible,opt.stage);
                 for(int i=0;i<visible.Length;i++){
                     if(string.IsNullOrEmpty(visible[i]))continue;
                     using(var badge=CardReader.IsPentakillId(visible[i]) ?
-                        art.PentakillBadge(current,visible[i],s) : art.Badge(current,visible[i],opt,s))
+                        art.PentakillBadge(current,visible[i],s,best[i]) : art.Badge(current,visible[i],opt,s,best[i]))
                         ShowTile(n++,badge,LabelLayout.AtCard(points[i],bounds.Size,badge.Size));
                     if(visible[i]==OverlayData.Destiny)
                         using(var hint=art.DestinyHint(current,LabelLayout.HintScale(bounds.Size)))
