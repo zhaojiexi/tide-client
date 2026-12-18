@@ -158,6 +158,80 @@ class OfferIcons
         Check(calls==4,"Unexpected batch OCR call count");
         Console.WriteLine("PASS isolated 1.25x retry, exact names, icon evidence, timeout, cache and rescan");
     }
+    static void RerollChecks(string root, Size size)
+    {
+        // After the two right-hand cards reroll, simulate batch OCR dropping
+        // the first line even though its actual pixels have not changed.
+        string[] words=null;
+        int calls=0;
+        var probe=new CardReader(names,(sheet,count,timeout)=>{
+            calls++;
+            return count==1 ? new[]{""} : (string[])words.Clone();
+        });
+        string[] visible=null;
+        Func<string[],string[],string[]> scan=(titles,icons)=>{
+            using(var band=Titles(size,titles))
+            using(var strip=Icons(size,icons)){
+                var read=probe.Read(band,size,true,visible);
+                return probe.VerifyIcons(strip,size,read,root);
+            }
+        };
+        var start=new[]{"1001","3132","3081"};
+        var end=new[]{"1001","2005","2115"};
+        var missing=new[]{"","2005","2115"};
+        words=start.Select(id=>names[id]).ToArray();
+        visible=scan(start,start);
+        Check(visible.SequenceEqual(start),"Initial three-card offer failed");
+        words=new[]{"",names["2005"],names["2115"]};
+        visible=scan(end,end);
+        Check(visible.SequenceEqual(end),"Lost the unchanged left title after two rerolls");
+        Check(scan(end,end).SequenceEqual(end) && calls==2,"Reroll repeated OCR on a known title");
+
+        var alone=new[]{"1001","",""};
+        visible=scan(alone,alone);
+        Check(visible.SequenceEqual(alone),"Reroll animation lost a known title or retained a changed card");
+        using(var band=Titles(size,end))
+        using(var strip=Icons(size,end)){
+            // Simulate bright card edges fading after the titles have settled.
+            // Only change the quiet margins used for layout detection.
+            using(var g=Graphics.FromImage(band)){
+                int side=(int)(size.Height*.025);
+                foreach(int y in new[]{band.Height/2-side,band.Height/2+side})
+                    g.FillRectangle(Brushes.White,band.Width/3,y,band.Width*2/3,1);
+            }
+            visible=probe.VerifyIcons(strip,size,probe.Read(band,size,true,visible),root);
+            Check(visible.SequenceEqual(alone),"Unstable layout promoted animated titles");
+        }
+        visible=scan(end,end);
+        Check(visible.SequenceEqual(end),"Reroll animation broke continuity");
+        var replaced=new[]{"3018","2005","2115"};
+        Check(scan(replaced,replaced).SequenceEqual(missing),"A changed title inherited the old badge");
+        probe.ForgetOffer();
+        Check(scan(end,end).SequenceEqual(missing),"Manual rescan reused an earlier title");
+
+        words=start.Select(id=>names[id]).ToArray();
+        visible=scan(start,start);
+        words=new[]{"",names["2005"],names["2115"]};
+        Check(scan(end,replaced).SequenceEqual(missing),"Clear icon conflict did not veto a retained title");
+        probe.ForgetOffer();
+        words=start.Select(id=>names[id]).ToArray();
+        visible=scan(start,start);
+        words=new[]{"",names["1001"],names["2115"]};
+        Check(scan(end,new[]{"1001","1001","2115"}).SequenceEqual(new[]{"","1001","2115"}),"Duplicated a retained ID");
+        probe.ForgetOffer();
+        words=start.Select(id=>names[id]).ToArray();
+        visible=scan(start,start);
+        var four=new[]{"1001","2005","2115","3132"};
+        words=new[]{"",names["2005"],names["2115"],names["3132"]};
+        Check(scan(four,four).SequenceEqual(new[]{"","2005","2115","3132"}),"Layout change carried the old title");
+        words=four.Select(id=>names[id]).ToArray();
+        probe.ForgetOffer();
+        visible=scan(four,four);
+        var swapped=new[]{"3018","2005","2115","3081"};
+        words=new[]{names["3018"],"","",names["3081"]};
+        Check(scan(swapped,swapped).SequenceEqual(swapped),"Lost unchanged middle titles on a four-card reroll");
+        Console.WriteLine("PASS {0}p partial rerolls, animation, icon veto, reset and layout change",size.Height);
+    }
     [MTAThread]
     static int Main(string[] args)
     {
@@ -174,6 +248,7 @@ class OfferIcons
         string[] ids={"3018","3132","3081"};
         foreach(int height in new[]{720,1080,1440}){
             var size=new Size(height*16/9,height);
+            RerollChecks(root,size);
             var sw=Stopwatch.StartNew();
             using(var strip=Icons(size,ids)){
                 var result=verifier.Verify(strip,size,ids,0);

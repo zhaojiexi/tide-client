@@ -15,6 +15,7 @@ namespace Tide
     {
         private const string StartPage = "https://tide.local/www/index.html";
         private readonly WebView2 browser = new WebView2();
+        private readonly NotifyIcon tray;
         private readonly CancellationTokenSource stopping = new CancellationTokenSource();
         private readonly JavaScriptSerializer json = new JavaScriptSerializer();
         private Statistics stats;
@@ -50,12 +51,41 @@ namespace Tide
             browser.DefaultBackgroundColor = BackColor;
             browser.Dock = DockStyle.Fill;
             Controls.Add(browser);
+            if (!Program.SmokeTest)
+            {
+                var menu = new ContextMenuStrip();
+                menu.Items.Add("打开" + Program.Title, null, (s, e) => RestoreWindow());
+                menu.Items.Add("退出" + Program.Title, null, (s, e) => Close());
+                tray = new NotifyIcon { Text = Program.Title, Icon = Icon, ContextMenuStrip = menu };
+                tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) RestoreWindow(); };
+                tray.Visible = true;
+            }
             Shown += Open;
             FormClosed += delegate {
                 stopping.Cancel();
+                if (tray != null)
+                {
+                    tray.Visible = false;
+                    tray.ContextMenuStrip.Dispose();
+                    tray.Dispose();
+                }
                 if (gameLayer != null) gameLayer.Dispose();
                 if (demo != null && !demo.IsDisposed) demo.Close();
             };
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            // Handle the title-bar X / Alt+F4 only. Close() for the tray's Exit
+            // command, updates and fatal errors must still terminate the process.
+            const int WM_SYSCOMMAND = 0x0112, SC_CLOSE = 0xF060;
+            if (message.Msg == WM_SYSCOMMAND && (message.WParam.ToInt64() & 0xfff0) == SC_CLOSE &&
+                tray != null && tray.Visible)
+            {
+                Hide();
+                return;
+            }
+            base.WndProc(ref message);
         }
 
         protected override void OnHandleCreated(EventArgs args)
@@ -300,11 +330,18 @@ namespace Tide
             finally { clientBusy = false; }
         }
 
-        internal void Reopen()
+        private void RestoreWindow()
         {
             if(stopping.IsCancellationRequested)return;
             if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
+            if(!Visible)Show();
             Activate();
+        }
+
+        internal void Reopen()
+        {
+            if(stopping.IsCancellationRequested)return;
+            RestoreWindow();
             if(browser.CoreWebView2!=null && IsPage(browser.CoreWebView2.Source))
                 browser.CoreWebView2.PostWebMessageAsJson("{\"type\":\"reopen\"}");
         }

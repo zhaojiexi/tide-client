@@ -39,6 +39,7 @@ namespace Tide
         private Dictionary<string,string> names;
         private LobbyReader lobby;
         private CardReader reader;
+        private int readerEpoch;
         private HeldIconReader heldReader;
         private HeldTooltipReader tooltipReader;
         private readonly HeldTooltipGate tooltipGate=new HeldTooltipGate();
@@ -377,6 +378,7 @@ namespace Tide
             // results from an old game, manual correction, focus change or rescan.
             string[] beforeIds=baselineIds;
             byte[] before=baselinePixels;
+            string[] confirmedSlots=visible;
             try {
                 LobbyResult found=null;
                 string hudHero=null;
@@ -391,8 +393,10 @@ namespace Tide
                     }
                     if(cards){
                         if(reader==null)reader=new CardReader(names);
-                        if(firstRefresh)reader.ForgetOffer();
-                        using(var band=Crop(window,area,CardReader.Band(area.Size)))offer=reader.Read(band,area.Size,data.IconsCurrent);
+                        if(firstRefresh || readerEpoch!=token)reader.ForgetOffer();
+                        readerEpoch=token;
+                        using(var band=Crop(window,area,CardReader.Band(area.Size)))
+                            offer=reader.Read(band,area.Size,data.IconsCurrent,confirmedSlots);
                         if(data.IconsCurrent && reader.NeedsIconCheck){
                             try{
                                 using(var icons=Crop(window,area,CardReader.IconBand(area.Size)))
@@ -528,8 +532,14 @@ namespace Tide
         }
         private void Track(string[] cards)
         {
+            int count=cards==null?0:cards.Count(id=>!string.IsNullOrEmpty(id));
+            // A lone title during a reroll can keep an existing label only.
+            if(count==1){
+                int slot=Array.FindIndex(cards,id=>!string.IsNullOrEmpty(id));
+                if(visible.Length!=cards.Length || visible[slot]!=cards[slot])count=0;
+            }
             // A disappearing offer may have been minimized, never infer a selection from it.
-            if(cards==null || cards.Length<3 || cards.Length>4 || cards.Count(id=>!string.IsNullOrEmpty(id))<2){
+            if(count==0 || cards.Length<3 || cards.Length>4){
                 prior=new string[0];
                 if(++misses>=2)visible=new string[0];
                 return;
@@ -555,7 +565,7 @@ namespace Tide
                 for(int i=0;i<Math.Min(seated.Slots.Length,seated.Bench.Length);i++){
                     string id=seated.Bench[i];if(data.Hero(id)==null)continue;
                     var slot=seated.Slots[i];
-                    float ratio=seated.Cards?s:Math.Max(.58f,Math.Min(2f,slot.Width/74f));
+                    float ratio=seated.Cards?s:Math.Min(2f,bounds.Width/1920f);
                     using(var badge=art.Bench(id,seated.Cards,ratio))
                         ShowTile(n++,badge,LabelLayout.AtSlot(slot,bounds.Size,badge.Size,seated.Cards));
                 }

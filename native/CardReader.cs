@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
@@ -21,8 +22,9 @@ namespace Tide
         private readonly Dictionary<string, string> titles = new Dictionary<string, string>();
         private readonly OcrEngine engine;
         private readonly Func<byte[],int,int,string[]> readText;
-        private ulong fingerprint;
-        private bool canCheckIcons;
+        private ulong[] fingerprints;
+        private Size lastSize;
+        private bool lastDetected, canCheckIcons;
         private string[] previous;
         // Approximate text and second-pass text both require a unique icon.
         private int tentativeSlots;
@@ -101,16 +103,20 @@ namespace Tide
             return score;
         }
 
-        // Hash only the title area, excluding the animated gaps between cards.
-        private static ulong Signature(BitmapData data, Size client, int count)
+        // A reroll can change any subset of the cards. Fingerprint the ink in
+        // each title independently, excluding the animated gaps between cards.
+        private static ulong[] Signatures(BitmapData data, Size client, int count)
         {
             int step = Math.Max(1, client.Height / 500), left = Band(client).Left;
-            int rx = (int)(client.Height * .111), ry = (int)(client.Height * .022);
-            ulong hash = (ulong)count ^ ((ulong)client.Height << 16);
-            foreach (Point point in Anchors(client, count))
+            int rx = (int)(client.Height * .135), ry = (int)(client.Height * .022);
+            var marks = new ulong[count];
+            var centers = Anchors(client, count);
+            for (int i=0; i<count; i++)
             {
-                int start = Math.Max(0, point.X - left - rx);
-                int end = Math.Min(data.Width, point.X - left + rx);
+                ulong hash = 14695981039346656037UL;
+                int strokes = 0;
+                int start = Math.Max(0, centers[i].X - left - rx);
+                int end = Math.Min(data.Width, centers[i].X - left + rx);
                 for (int y = -ry; y <= ry; y += step)
                 {
                     int offset = (data.Height / 2 + y) * data.Stride;
@@ -118,10 +124,28 @@ namespace Tide
                     {
                         uint ink = Marshal.ReadByte(data.Scan0, offset + x * 4 + 1) > 145 ? 1u : 0u;
                         hash = unchecked((hash ^ ink) * 1099511628211UL);
+                        strokes += (int)ink;
                     }
                 }
+                if(strokes>=12)marks[i]=hash;
             }
-            return hash;
+            return marks;
+        }
+
+        // Only reuse a label already confirmed by the overlay, in the same
+        // slot of the immediately preceding frame. Never fill a changed title.
+        private string[] Unchanged(ulong[] marks, Size client, string[] confirmed)
+        {
+            if(confirmed==null || confirmed.Length!=marks.Length || lastSize!=client ||
+               previous==null || previous.Length!=marks.Length)return null;
+            string[] kept=null;
+            for(int i=0;i<marks.Length;i++){
+                if(marks[i]==0 || marks[i]!=fingerprints[i] || String.IsNullOrEmpty(confirmed[i]) ||
+                   confirmed[i]!=previous[i])continue;
+                if(kept==null)kept=Enumerable.Repeat("",marks.Length).ToArray();
+                kept[i]=confirmed[i];
+            }
+            return kept;
         }
 
         // Normalize to black-on-white and stack the titles in a single OCR job.
@@ -166,7 +190,7 @@ namespace Tide
         internal void ForgetOffer()
         {
             previous=checkedTitles=checkedSlots=null;
-            fingerprint=0; NeedsIconCheck=false;
+            fingerprints=null; NeedsIconCheck=false;
         }
 
         internal static Rectangle IconBand(Size client)
@@ -207,7 +231,7 @@ namespace Tide
             return (string[])checkedSlots.Clone();
         }
 
-        internal string[] Read(Bitmap band, Size client, bool iconsCurrent=true)
+        internal string[] Read(Bitmap band, Size client, bool iconsCurrent=true, string[] confirmed=null)
         {
             NeedsIconCheck=false;
             if (readText == null) return None;
@@ -219,34 +243,46 @@ namespace Tide
                 return None;
             }
             byte[] sheet;
+            bool detected;
             int count;
-            ulong hash;
+            ulong[] marks;
+            string[] kept;
             BitmapData data = band.LockBits(new Rectangle(Point.Empty, band.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
             try
             {
                 int three = Score(data, client, 3), four = Score(data, client, 4);
-                if (three < 2 && four < 3)
-                {
+                detected = three >= 2 || four >= 3;
+                count = four >= 3 && four > three ? 4 : 3;
+                if(!detected) count = confirmed==null ? 0 : confirmed.Length;
+                marks = count==3 || count==4 ? Signatures(data,client,count) : null;
+                // The margins can finish animating after the ink is stable.
+                if (marks!=null && previous!=null && lastSize==client && lastDetected==detected &&
+                    fingerprints.SequenceEqual(marks))return ReuseIcons(client);
+                kept = marks==null ? null : Unchanged(marks,client,confirmed);
+                // While the other cards animate, a single unchanged title may
+                // remain. It can sustain its own badge, never start a new offer.
+                if(!detected && kept==null){
                     ForgetOffer();
                     Status = "等待选牌";
                     return None;
                 }
-                count = four >= 3 && four > three ? 4 : 3;
-                hash = Signature(data, client, count);
-                if (previous != null && fingerprint == hash) return ReuseIcons(client);
-                sheet = Stack(data, client, count);
+                sheet = detected ? Stack(data, client, count) : null;
             }
             finally { band.UnlockBits(data); }
 
             previous = null;
             try
             {
-                string[] found = Recognize(sheet, count);
+                tentativeSlots=0;
+                string[] found = sheet==null ? kept : Recognize(sheet, count, kept);
                 int matched = 0;
                 foreach (string id in found) if (!String.IsNullOrEmpty(id)) ++matched;
-                Status = matched >= 2 ? "识别到 " + matched + " 张候选牌" : "等待清晰的选牌标题";
-                previous = matched >= 2 ? found : None;
-                fingerprint = hash;
+                bool valid = matched >= 2 || (matched==1 && kept!=null && found.SequenceEqual(kept));
+                Status = valid ? "识别到 " + matched + " 张候选牌" : "等待清晰的选牌标题";
+                previous = valid ? found : None;
+                fingerprints = marks;
+                lastSize = client;
+                lastDetected = detected;
                 return ReuseIcons(client);
             }
             catch (Exception)
@@ -282,20 +318,31 @@ namespace Tide
             return read;
         }
 
-        private string[] Recognize(byte[] sheet, int count)
+        private string[] Recognize(byte[] sheet, int count, string[] kept)
         {
             string[] read=readText(sheet,count,5000);
             var ids = new string[count];
-            tentativeSlots=0;
             var seen = new HashSet<string>();
             int exact = 0;
             for (int i = 0; i < count; ++i)
             {
                 string key = Clean(read[i]);
                 if (titles.TryGetValue(key, out ids[i])) { if (ids[i].Length > 0) ++exact; }
-                else { ids[i] = Approximate(key); tentativeSlots |= 1 << i; }
+                else {
+                    ids[i] = Approximate(key);
+                    // A tentative reading cannot displace a confirmed title.
+                    if(kept!=null && (kept[i].Length>0 || Array.IndexOf(kept,ids[i])>=0))ids[i]="";
+                    if(ids[i].Length>0)tentativeSlots |= 1 << i;
+                }
                 if (ids[i].Length > 0 && !seen.Add(ids[i])) return None;
             }
+            // A freshly recognized ID in a different slot takes precedence.
+            // Restored labels still go through the current icon conflict check.
+            if(kept!=null)for(int i=0;i<count;i++)
+                if(ids[i].Length==0 && kept[i].Length>0 && seen.Add(kept[i])){
+                    ids[i]=kept[i];
+                    ++exact;
+                }
             if(exact==0)return None;
             if(canCheckIcons && seen.Count<count)RetryMissing(sheet,ids,seen);
             return ids;

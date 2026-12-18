@@ -208,6 +208,12 @@ namespace Tide
             return match;
         }
 
+        private string CardId(string name)
+        {
+            string id;
+            return name.Length >= 2 && labels.TryGetValue(name, out id) ? id : null;
+        }
+
         private void ReadCards(Pixels p, Rectangle area, Size client, List<string> ids, List<Rectangle> slots)
         {
             var spans = p.CaptionSpans();
@@ -215,17 +221,24 @@ namespace Tide
             for (int i = 0; i < spans.Count; i++)
             {
                 Rectangle span = spans[i];
-                string name = text.Read(p, span, i + 3, false);
-                string id;
-                if (name.Length < 2 || !labels.TryGetValue(name, out id) || id == null)
+                string id = CardId(text.Read(p, span, i + 3, false));
+                // Some small glyphs are clearer before enlargement.
+                if (id == null && span.Height < 90)
+                    id = CardId(text.Read(p, span, i + 6, false));
+                if (id == null)
                 {
-                    // Some small glyphs are clearer before enlargement. Retry at
-                    // the native resolution instead of fuzzy-matching a title.
-                    if (span.Height >= 90) continue;
-                    name = text.Read(p, span, i+6, false);
-                    if (name.Length < 2 || !labels.TryGetValue(name, out id) || id == null) continue;
+                    // Windows OCR can drop characters or skip a short line entirely.
+                    // Halve the H/9 padding so the copies form a single text run.
+                    Rectangle crop = Rectangle.Inflate(span, -span.Height / 18, 0);
+                    string pair = text.Read(p, crop, i + 9, false);
+                    int n = pair.Length / 2;
+                    // Both halves must be identical and match a complete label.
+                    // Reject a short fragment read twice from a wider title.
+                    if (n >= 2 && pair.Length == 2*n && 2*span.Width <= n*span.Height &&
+                        string.CompareOrdinal(pair, 0, pair, n, n) == 0)
+                        id = CardId(pair.Substring(0, n));
                 }
-                if (ids.Contains(id)) continue;
+                if (id == null || ids.Contains(id)) continue;
                 int cx = area.X + span.X + span.Width / 2;
                 int half = (int)Math.Round(client.Width * 138.0 / 1920);
                 ids.Add(id);
@@ -490,7 +503,8 @@ namespace Tide
         private sealed class TextReader
         {
             private readonly OcrEngine engine;
-            private readonly Cache[] prior = new Cache[9];
+            // Marker, prompt, player, then three captions per pass (scaled, native, repeated).
+            private readonly Cache[] prior = new Cache[12];
             internal void ForgetPlayer() { prior[2]=null; }
 
             internal TextReader()
@@ -512,12 +526,14 @@ namespace Tide
                     }
                 Cache hit = prior[index];
                 if (hit != null && hit.Signature == h) return hit.Id;
-                int scale = index >= 6 ? 1 : Math.Max(1, Math.Min(4, (int)Math.Round((index < 3 ? 80.0 : 135.0) / r.Height)));
-                int w = (r.Width*scale+27) & ~3, height = r.Height*scale+24;
+                bool repeat = index >= 9;
+                int scale = index >= 6 && !repeat ? 1 : Math.Max(1, Math.Min(4, (int)Math.Round((index < 3 ? 80.0 : 135.0) / r.Height)));
+                int width = r.Width*scale;
+                int w = (width*(repeat ? 2 : 1)+27) & ~3, height = r.Height*scale+24;
                 byte[] image = new byte[w*height];
                 for (int k = 0; k < image.Length; k++) image[k] = 255;
                 for (int y = 0; y < r.Height*scale; y++)
-                    for (int x = 0; x < r.Width*scale; x++)
+                    for (int x = 0; x < width; x++)
                     {
                         int left = r.X+x/scale, top = r.Y+y/scale;
                         int right = Math.Min(left+1,r.Right-1), bottom = Math.Min(top+1,r.Bottom-1);
@@ -527,7 +543,9 @@ namespace Tide
                         int b = (p.Data[bottom*p.W+left] >> channel & 255)*(scale-sx) +
                                 (p.Data[bottom*p.W+right] >> channel & 255)*sx;
                         int v = (a*(scale-sy) + b*sy)/(scale*scale);
-                        image[(y+12)*w+x+12] = (byte)Math.Max(0, Math.Min(255, (216-v)*2));
+                        int offset = (y+12)*w+x+12;
+                        image[offset] = (byte)Math.Max(0, Math.Min(255, (216-v)*2));
+                        if (repeat) image[offset+width] = image[offset];
                     }
                 try
                 {

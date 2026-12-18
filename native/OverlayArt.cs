@@ -237,12 +237,18 @@ namespace Tide
         internal Bitmap Bench(string hero,bool big,float scale)
         {
             var h=Data.Hero(hero);
-            return Tile(big?134:80,big?38:27,scale,g=>{
-                int w=big?134:80, ht=big?38:27;
-                Box(g,1,1,w-2,ht-2,6,Color.FromArgb(240,12,20,30),Color.FromArgb(117,162,180));
-                if(h==null) return;
-                Text(g,(string)h["tier"],4,0,big?38:20,ht,big?18:13,Gold,true,1);
-                Text(g,OverlayData.Pct(h["win"]),big?37:22,0,big?90:55,ht,big?18:13,White,true,1);
+            // Draw digits on the final pixel grid, even for small lobby windows.
+            int w=(int)Math.Round((big?134:80)*scale), ht=(int)Math.Round((big?42:36)*scale);
+            int pixels=(int)Math.Round((big?26:24)*scale);
+            return Tile(w,ht,1,g=>{
+                Box(g,1,1,w-2,ht-2,Math.Min(6,ht/4),Color.FromArgb(9,18,29),Color.FromArgb(117,162,180));
+                if(h==null)return;
+                using(var font=new Font("Arial",pixels,FontStyle.Bold,GraphicsUnit.Pixel))
+                using(var fmt=new StringFormat(StringFormat.GenericTypographic)){
+                    fmt.Alignment=fmt.LineAlignment=StringAlignment.Center;
+                    fmt.FormatFlags|=StringFormatFlags.NoWrap;
+                    g.DrawString(OverlayData.Pct(h["win"]),font,Brushes.White,new RectangleF(0,0,w,ht),fmt);
+                }
             });
         }
         internal Bitmap Badge(string hero,string id,OverlayOptions opt,float scale)
@@ -402,8 +408,8 @@ namespace Tide
                 }
                 Line(g,height-40);
                 Text(g,Data.Patch+"  ·  "+Data.Day+"  ·  "+OverlayData.Short(Data.Games)+" 局",14,height-35,235,26,11,Gray);
-                string source=Data.SupplementDay==null?"ARAMKit":"召唤/出门 "+Data.SupplementDay.Substring(5);
-                Text(g,source,226,height-35,120,26,11,Dim,true,2);
+                if(Data.SupplementDay!=null)
+                    Text(g,"召唤/出门 "+Data.SupplementDay.Substring(5),226,height-35,120,26,11,Dim,true,2);
             });
         }
     }

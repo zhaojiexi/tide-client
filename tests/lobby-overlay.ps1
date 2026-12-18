@@ -204,4 +204,24 @@ try {
     $layerType.GetMethod('ClearLabels',$instance).Invoke($layer,$null)
     Assert-TideOverlay ($left.GetValue($layer) -eq 0) 'leaving the window cancels hero retry'
     Write-Output 'PASS live hero confirmation, swaps, failed scans, cancellation and held records'
+
+    $track=$layerType.GetMethod('Track',$instance)
+    $visible=$layerType.GetField('visible',$instance)
+    $initial=[string[]]@('1001','3132','3081')
+    $partial=[string[]]@('1001','','')
+    $final=[string[]]@('1001','2005','2115')
+    $track.Invoke($layer,(,$partial))
+    Assert-TideOverlay ($visible.GetValue($layer).Length -eq 0) 'one title cannot start an offer'
+    $track.Invoke($layer,(,$initial))
+    $track.Invoke($layer,(,$initial))
+    $track.Invoke($layer,(,$partial))
+    Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq '1001,,') 'only the stable card remains during a reroll'
+    $track.Invoke($layer,(,$final))
+    Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq '1001,,') 'new cards still need two observations'
+    $track.Invoke($layer,(,$final))
+    Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq '1001,2005,2115') 'two rerolls keep the left badge'
+    $track.Invoke($layer,(,[string[]]@()))
+    $track.Invoke($layer,(,[string[]]@()))
+    Assert-TideOverlay ($visible.GetValue($layer).Length -eq 0) 'closed offers clear all badges'
+    Write-Output 'PASS stable label through partial reroll, confirmation and close'
 } finally { $layer.Dispose() }
