@@ -80,6 +80,8 @@ namespace Tide
         }
     }
 
+    internal enum RescanAction { None, Hero, Cards }
+
     internal static class LabelLayout
     {
         internal static float Scale(Size size) {
@@ -100,10 +102,21 @@ namespace Tide
             p.X+=(int)Math.Ceiling(50*scale)-width;
             return p;
         }
-        internal static Rectangle RescanAt(Size size,float scale)
+        internal static RescanAction ActionFor(bool lobby,bool waiting,OverlayOptions opt)
         {
-            var p=PanelAt(size,scale,(int)Math.Ceiling(OverlayArt.Width*scale));
-            p.Offset((int)Math.Round(254*scale),(int)Math.Round(383*scale));
+            if(lobby || waiting)return opt.manual?RescanAction.None:RescanAction.Hero;
+            return opt.cards?RescanAction.Cards:RescanAction.None;
+        }
+        internal static Rectangle PanelBounds(Size size,float scale,bool waiting,OverlayOptions opt,bool lobby)
+        {
+            int width=(int)Math.Ceiling((waiting?OverlayArt.WaitingWidth:OverlayArt.Width)*scale);
+            int height=(int)Math.Ceiling((waiting?OverlayArt.WaitingHeight:OverlayArt.PanelHeight(opt,lobby))*scale);
+            return new Rectangle(PanelAt(size,scale,width),new Size(width,height));
+        }
+        internal static Rectangle RescanAt(Size size,float scale,bool waiting)
+        {
+            var p=PanelAt(size,scale,(int)Math.Ceiling((waiting?OverlayArt.WaitingWidth:OverlayArt.Width)*scale));
+            p.Offset((int)Math.Round((waiting?200:254)*scale),(int)Math.Round((waiting?52:383)*scale));
             return new Rectangle(p,new Size((int)Math.Ceiling(94*scale),(int)Math.Ceiling(27*scale)));
         }
         internal static Point AtSlot(Rectangle r, Size size, Size tile, bool cards)
@@ -127,7 +140,7 @@ namespace Tide
         private readonly string hero;
         private readonly Bitmap scene;
         private int page;
-        private bool open;
+        private bool open,lobbyConfirmed;
         private readonly string[] modes={"备战席","局内小窗","三选一"};
         private readonly string[] bench, cards;
         private readonly Timer leave = new Timer { Interval=950 };
@@ -149,7 +162,7 @@ namespace Tide
             var a=Screen.PrimaryScreen.WorkingArea;
             ClientSize=new Size(Math.Min(a.Width-40,1280),Math.Min(a.Height-80,760));
             BackColor=Color.FromArgb(10,17,29);
-            page=mode=="lobby"?0:mode=="panel"?1:2;open=page==1;
+            page=mode=="lobby"?0:mode=="panel"?1:2;open=page==1;lobbyConfirmed=opt.manual;
             leave.Tick+=delegate {leave.Stop();open=false;Invalidate();};
             feedback.Tick+=delegate {feedback.Stop();Invalidate();};
             MouseLeave+=delegate {if(open && !leave.Enabled) leave.Start();};
@@ -161,18 +174,21 @@ namespace Tide
             base.Dispose(disposing);
         }
         protected override void OnKeyDown(KeyEventArgs e) { if(e.KeyCode==Keys.Escape)Close();else base.OnKeyDown(e); }
+        private bool Waiting { get { return page==0 && !lobbyConfirmed; } }
         private bool OverRescan(Point at)
         {
-            if(!open || !opt.cards || page==0)return false;
+            if(!open || LabelLayout.ActionFor(page==0,Waiting,opt)==RescanAction.None)return false;
             Size area=new Size(ClientSize.Width,ClientSize.Height-54);
-            return LabelLayout.RescanAt(area,LabelLayout.Scale(area)).Contains(at.X,at.Y-54);
+            return LabelLayout.RescanAt(area,LabelLayout.Scale(area),Waiting).Contains(at.X,at.Y-54);
         }
         protected override void OnMouseDown(MouseEventArgs e)
         {
             if (e.Y<52 && e.X>=168 && e.X<468) {
-                leave.Stop();feedback.Stop();page=(e.X-168)/100;open=page==1;Invalidate();
+                leave.Stop();feedback.Stop();page=(e.X-168)/100;open=page==1;lobbyConfirmed=opt.manual;Invalidate();
             } else if(e.Button==MouseButtons.Left && OverRescan(e.Location)) {
-                leave.Stop();page=2;open=false;Cursor=Cursors.Default;
+                leave.Stop();Cursor=Cursors.Default;
+                if(page==0)lobbyConfirmed=true;
+                else {page=2;open=false;}
                 feedback.Stop();feedback.Start();Invalidate();
             }
             base.OnMouseDown(e);
@@ -185,10 +201,8 @@ namespace Tide
             float s=LabelLayout.Scale(area);
             var point=LabelLayout.Corner(area,s);
             var hot=new Rectangle(point,new Size((int)(50*s),(int)(50*s)));
-            var body=new Rectangle(LabelLayout.PanelAt(area,s,(int)(OverlayArt.Width*s)),
-                                   new Size((int)(OverlayArt.Width*s),(int)(OverlayArt.PanelHeight(opt)*s)));
+            var body=LabelLayout.PanelBounds(area,s,Waiting,opt,page==0);
             var p=new Point(e.X,e.Y-54);
-            if(page==0) return;
             if(hot.Contains(p) || (open && body.Contains(p))) {
                 leave.Stop();if(!open){open=true;Invalidate();}
             } else if(open && !leave.Enabled) leave.Start();
@@ -217,10 +231,11 @@ namespace Tide
             using(var dark=new LinearGradientBrush(new Rectangle(0,0,w,h),Color.FromArgb(123,5,13,25),Color.FromArgb(212,6,14,25),90f))
                 g.FillRectangle(dark,0,0,w,h);
             if(mode==0){
-                float gap=Math.Min((w-130)/10f,h*.126f);
+                int room=expanded && lobbyConfirmed?w-(int)(OverlayArt.Width*s)-24:w;
+                float gap=Math.Min((room-30)/10f,h*.126f);
                 int edge=(int)(gap*.77f);
-                int origin=(int)((w-gap*bench.Length)/2);
-                Label(g,"可用英雄",0,h*.16f,w,44,24,White,true,1);
+                int origin=(int)((room-gap*bench.Length)/2);
+                Label(g,"可用英雄",0,h*.16f,room,44,24,White,true,1);
                 for(int i=0;i<bench.Length;i++){
                     string id=bench[i];
                     var slot=new Rectangle((int)(origin+gap*i+(gap-edge)/2), (int)(h*.30f),edge,edge);
@@ -229,8 +244,8 @@ namespace Tide
                         g.DrawImageUnscaled(badge,LabelLayout.AtSlot(slot,size,badge.Size,false));
                     Label(g,art.Data.Hero(id)["name"].ToString(),slot.X-gap*.13f,slot.Bottom+gap*.42f,edge+gap*.26f,28,13,Gray,false,1);
                 }
-                Label(g,"备战席胜率",0,h*.66f,w,44,25,White,true,1);
-                Label(g,"识别到头像后，评级和胜率会跟随对应位置。未匹配的英雄不显示标签。",0,h*.66f+53,w,30,14,Gray,false,1);
+                Label(g,lobbyConfirmed?"已确认 · "+art.Data.Hero(hero)["name"]:"备战席胜率",0,h*.66f,room,44,25,White,true,1);
+                Label(g,lobbyConfirmed?"悬停右上角头像查看出装和加点":"悬停右上角「潮」字，点击「重新识别」模拟选中英雄",0,h*.66f+53,room,30,14,Gray,false,1);
             }
             if(mode==1){
                 int tw=Math.Max(420,w-(int)(OverlayArt.Width*s)-70);
@@ -259,12 +274,13 @@ namespace Tide
                 Label(g,art.Data.Hero(hero)["name"]+"  ·  "+(opt.stage==0?"综合胜率":"第 "+opt.stage+" 轮"),0,h*.76f,w,37,18,White,true,1);
                 Label(g,"可在主窗口选择三张候选符文，再回来查看标注效果",0,h*.76f+43,w,24,13,Gray,false,1);
             }
-            if(mode!=0) {
-                using(var tile=expanded?art.Panel(hero,opt,s):art.Dock(hero,s,feedback.Enabled?"预览 · "+cards.Length+" 张卡牌":null))
-                    g.DrawImageUnscaled(tile,expanded?LabelLayout.PanelAt(size,s,tile.Width):LabelLayout.DockAt(size,s,tile.Width));
-                if(expanded && opt.cards)using(var button=OverlayArt.RescanTile(s))
-                    g.DrawImageUnscaled(button,LabelLayout.RescanAt(size,s).Location);
-            }
+            bool waiting=mode==0 && !lobbyConfirmed;
+            string showHero=waiting?null:hero;
+            string message=feedback.Enabled?(mode==0?"已确认英雄":"预览 · "+cards.Length+" 张卡牌"):null;
+            using(var tile=expanded?art.Panel(showHero,opt,s,mode==0,message):art.Dock(showHero,s,message))
+                g.DrawImageUnscaled(tile,expanded?LabelLayout.PanelAt(size,s,tile.Width):LabelLayout.DockAt(size,s,tile.Width));
+            if(expanded && LabelLayout.ActionFor(mode==0,waiting,opt)!=RescanAction.None)
+                using(var button=OverlayArt.RescanTile(s))g.DrawImageUnscaled(button,LabelLayout.RescanAt(size,s,waiting).Location);
             g.Restore(saved);
         }
         internal void Export(string directory)
@@ -275,13 +291,19 @@ namespace Tide
             }
             // Export a populated panel only for the isolated, offline smoke profile.
             string[] original=opt.held;
+            bool selected=lobbyConfirmed;
             try {
+                foreach(bool known in new[]{false,true})using(var image=new Bitmap(1280,774))using(var g=Graphics.FromImage(image)){
+                    lobbyConfirmed=known;
+                    Draw(g,image.Size,0,true);
+                    image.Save(Path.Combine(directory,known?"lobby-selected.png":"lobby-waiting.png"),ImageFormat.Png);
+                }
                 opt.held=art.Data.Popular(hero,0).Take(4).ToArray();
                 using(var image=new Bitmap(1280,774))using(var g=Graphics.FromImage(image)){
                     Draw(g,image.Size,1,true);
                     image.Save(Path.Combine(directory,"panel-held.png"),ImageFormat.Png);
                 }
-            } finally {opt.held=original;}
+            } finally {opt.held=original;lobbyConfirmed=selected;}
         }
     }
 }

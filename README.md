@@ -6,7 +6,7 @@ Windows 海克斯大乱斗统计助手。选一个英雄，就能查各轮海克
 
 国内链接无需登录。下载后完整解压，双击「潮汐海斗.exe」。压缩包和单文件版包含相同程序，压缩包另附中文说明。
 
-下图来自 0.1.5 客户端的离线自检。下载前请核对发布页版本，主分支可能包含尚未发布的功能。
+下图来自 0.1.8 客户端的离线自检。下载前请核对发布页版本，主分支可能包含尚未发布的功能。
 
 ![潮汐海斗主界面，示例为亚索的分轮胜率、组合、统计日期与更新入口](docs/screenshots/client.png)
 
@@ -33,8 +33,14 @@ Windows 海克斯大乱斗统计助手。选一个英雄，就能查各轮海克
 | --- | --- |
 | ![三张候选卡的独立胜率标签](docs/screenshots/cards.png) | ![亚索出装、加点、重新识别和已拿记录](docs/screenshots/panel.png) |
 
+| 选人时尚未确认英雄 | 选中英雄后查看出装与加点 |
+| --- | --- |
+| ![悬停右上角的潮字，点击重新识别](docs/screenshots/lobby-waiting.png) | ![已识别亚索，换英雄后可以再次识别](docs/screenshots/lobby-selected.png) |
+
 - 实战识别默认开启，可在「局内浮窗」关闭。推荐使用窗口或无边框模式，中文标题识别需要 Windows 简体中文 OCR。选人时标注备战席，进游戏后再次核对英雄。识别有误时可手动锁定英雄。
-- 悬停右上角头像展开小窗，移开约一秒后收起。「重新识别」会重读候选卡并核对漏记的符文。有组合统计时，候选卡旁额外显示匹配场次最多的一条搭配记录。
+- 打开「实战识别」和「悬停小窗」后，前台的英雄联盟客户端和游戏窗口右上角都有入口。未确认英雄时显示「潮」，确认后显示头像。鼠标悬停展开小窗，移开约一秒后收起。普通大厅也保留入口，备战席没识别出来时仍可操作。
+- 选好或交换英雄后可点「重新识别」，连续两次确认后显示资料。进游戏后还没确认英雄时，同一个按钮会重读游戏内头像。手动锁定英雄后，需切回「自动识别」才能重新检测英雄。
+- 局内确认英雄后，「重新识别」用于重读三选一卡牌并核对漏记的符文。有组合统计时，候选卡旁额外显示匹配场次最多的一条搭配记录。
 - 收起选牌面板不会直接记牌。客户端短暂核对图标变化，连续两次匹配同一张才记入。发现下一组完整候选、展开小窗或点击「重新识别」时，会对未确认的历史候选做短时复核。重开有重叠的候选组会撤销旧组的待核对记录。
 - 每局最多记录 6 张。可从「已拿符文 → 添加 → 上次候选」补记，也能点击已拿图标移除。本局手动移除的符文不会被自动补回。切出游戏保留记录，对局窗口关闭或点击「重置本局」后清空。
 - 识别只处理前台游戏或选人窗口的局部画面，短暂保留的灰度图只用于本机核对。实战画面不会写盘或上传。程序不读游戏内存，不注入，也不替玩家选牌。缩放、遮挡、相似图标和版本差异可能导致漏记。测试使用合成画面，尚未验证实战准确率。
@@ -48,6 +54,6 @@ Windows 海克斯大乱斗统计助手。选一个英雄，就能查各轮海克
 - 双击 `scripts/build.cmd` 可在项目根目录生成并打开 `潮汐海斗.exe`。用 PowerShell 运行 `scripts/build.ps1 -Desktop` 只生成根目录 EXE。省略 `-Desktop` 时输出到 `bin`。正式发布使用 `scripts/publish.cmd`，需要原发布者的本机签名密钥。源码提交不会触发 EXE 发布。
 - 主界面位于 `www`，窗口和数据更新由 `native/MainWindow.cs`、`native/Statistics.cs` 管理。浮窗识别与复核见 `native/GameOverlay.cs`、`native/HeldIconReader.cs`、`native/RecoveryHistory.cs`。
 - `data` 下的清单与统计正文须成对更新。新包缺少召唤师技能或出门装时，仅在同一游戏版本使用内置补充数据，浮窗单独显示日期。用 Python 和 Pillow 运行 `scripts/assets.py`、`scripts/overlay_atlas.py` 和 `scripts/lobby_templates.py` 更新素材。
-- 客户端沿用已有的 `%LOCALAPPDATA%\TideMayhemPreview` 配置。没有该目录时使用 `%LOCALAPPDATA%\TideMayhem`。运行 `--smoke-test` 使用独立的 `smoke-profile`，导出界面截图并在模拟目录验证启动开关。可运行 `tests/recovery-history.ps1` 和 `tests/held-recognition.ps1` 进行离线测试。
+- 客户端沿用已有的 `%LOCALAPPDATA%\TideMayhemPreview` 配置。没有该目录时使用 `%LOCALAPPDATA%\TideMayhem`。运行 `--smoke-test` 使用独立的 `smoke-profile`，导出界面截图并在模拟目录验证启动开关。可运行 `tests/recovery-history.ps1` 和 `tests/held-recognition.ps1` 进行离线测试。用 Windows PowerShell 运行 `tests/lobby-overlay.ps1 -ExePath <程序路径>` 可验证悬停、重试、换英雄和卡牌按钮切换。
 
 程序为独立第三方项目。游戏图标归 Riot Games、腾讯及原权利人所有，见 [素材说明](assets/NOTICE.txt)。浮窗交互参考 AramHex，许可见 [AramHex 许可](LICENSES/AramHex.txt)。[WebView2 SDK](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4402.50) 随程序包含 LICENSE 和 NOTICE。

@@ -26,6 +26,10 @@ namespace Tide
         private readonly List<PassiveLabel> labels=new List<PassiveLabel>();
         private RescanButton rescanButton;
         private int refreshRemaining;
+        private const int HeroAttempts=4;
+        private int heroRemaining;
+        private long lastLobbyHero;
+        private RescanAction buttonAction;
         private long feedbackUntil;
         private string feedback;
         private readonly Action<string,string,bool> notify;
@@ -42,7 +46,7 @@ namespace Tide
         internal event Action<string,string[],int> HeldConfirmed;
         internal event Action<string,string[],int> LastOffer;
         private OverlayOptions opt=new OverlayOptions();
-        private bool disposed, scanning, expanded, manual, inLobby, hudConfirmed;
+        private bool disposed, scanning, expanded, manual, inLobby, hudConfirmed, lastSession;
         private IntPtr foreground, game;
         private string current, lastStatus, candidateHero;
         private int epoch, misses, confirmed;
@@ -53,6 +57,12 @@ namespace Tide
         private LobbyResult seated;
         private int kind;
         internal bool InSession { get { return inLobby || game!=IntPtr.Zero; } }
+        // A dock is available even when the lobby probe found no portraits.
+        // Keep the last champion for the loading-screen handoff, but don't show
+        // their build indefinitely if the selection screen disappears.
+        private string PanelHero {
+            get { return kind==1 && !manual && (!inLobby || clock.ElapsedMilliseconds-lastLobbyHero>5000)?null:current; }
+        }
 
         internal GameOverlay(OverlayData stats,Action<string,string,bool> post)
         {
@@ -78,7 +88,11 @@ namespace Tide
         internal void Configure(OverlayOptions value)
         {
             if(opt.gameRevision!=value.gameRevision){
-                recovery.Reset();ClearLabels();epoch++;
+                recovery.Reset();epoch++;
+                // The web UI acknowledges lobby entry by resetting the match.
+                // Do not lose the first player sample or a pending user retry.
+                if(kind!=1)ClearLabels();
+                else {ClearHeldCheck();visible=prior=new string[0];misses=0;}
             } else {
                 recovery.Sync(opt.held,value.held);
                 if(opt.hero!=value.hero || !value.enabled || !value.cards) recovery.DiscardOffers();
@@ -90,8 +104,9 @@ namespace Tide
             if(opt.cards!=value.cards){
                 epoch++; visible=prior=new string[0]; misses=0; nextScan=0;
                 ClearHeldCheck();
-                CancelRefresh();
+                if(heroRemaining==0)CancelRefresh();
             }
+            if(opt.panel && !value.panel){CancelRefresh();expanded=false;HideRescan();}
             opt=value;
             bool pin=value.manual && data.Hero(value.hero)!=null;
             if(pin!=manual || (pin && current!=value.hero)){
@@ -122,8 +137,8 @@ namespace Tide
         }
         private void Status(string text,string hero=null,bool reset=false)
         {
-            if (disposed || (lastStatus==text && !reset && hero==null)) return;
-            lastStatus=text;notify(text,hero,reset);
+            if (disposed || (lastStatus==text && lastSession==InSession && !reset && hero==null)) return;
+            lastStatus=text;lastSession=InSession;notify(text,hero,reset);
         }
         private void ClearHeldCheck()
         {
@@ -145,21 +160,50 @@ namespace Tide
         }
         private void HideRescan()
         {
+            buttonAction=RescanAction.None;
             if(rescanButton!=null && rescanButton.Visible)rescanButton.Hide();
         }
         private void CancelRefresh()
         {
-            refreshRemaining=0; feedbackUntil=0; feedback=null;
+            heroRemaining=refreshRemaining=0; feedbackUntil=0; feedback=null;
         }
-        private void RequestRescan(object sender,EventArgs args)
+        private void RequestRescan(object sender,MouseEventArgs args)
         {
-            if(disposed || !opt.enabled || !opt.cards || !opt.panel || !expanded || kind!=2 ||
-               current==null || game==IntPtr.Zero || GetForegroundWindow()!=game)return;
-            BeginRefresh();
+            if(args.Button!=MouseButtons.Left || disposed || !opt.enabled || !opt.panel || !expanded || foreground==IntPtr.Zero ||
+               GetForegroundWindow()!=foreground || (kind!=1 && kind!=2) || (kind==2 && foreground!=game))return;
+            var action=LabelLayout.ActionFor(kind==1,PanelHero==null,opt);
+            if(action==RescanAction.None || action!=buttonAction)return;
+            if(action==RescanAction.Hero)BeginHeroRefresh();
+            else BeginRefresh();
             // On the next regular tick the panel will already be out of the title band.
             // This also avoids issuing a second capture while an old scan is completing.
             try { PaintLabels(); }
-            catch(Exception) { ClearLabels(); HideAll(); Status("等待重新识别选牌"); }
+            catch(Exception) { ClearLabels(); HideAll(); Status("等待重新识别"); }
+        }
+        private void BeginHeroRefresh()
+        {
+            epoch++;CancelRefresh();
+            // The user may just have traded champions. Do not carry the old
+            // choice into the game if the retry fails or loading starts now.
+            if(kind==1 && !manual)current=null;
+            candidateHero=null;confirmed=0;hudConfirmed=false;
+            expanded=false;exitAt=0;lastRendered=null;
+            heroRemaining=HeroAttempts;
+            feedback="正在识别英雄";
+            nextScan=nextHud=clock.ElapsedMilliseconds+65;
+            Status(feedback);
+        }
+        private void AcceptHeroSample(string id)
+        {
+            bool matched=ConfirmHero(id);
+            if(heroRemaining==0){
+                if(matched && feedback=="暂未确认英雄")CancelRefresh();
+                return;
+            }
+            if(--heroRemaining>0 && !matched)return;
+            heroRemaining=0;
+            feedback=matched?"已确认 · "+data.Hero(current)["name"]:"暂未确认英雄";
+            feedbackUntil=clock.ElapsedMilliseconds+2200;
         }
         private void BeginRefresh()
         {
@@ -246,16 +290,17 @@ namespace Tide
                     Status(current==null?"正在识别本局英雄":("已进入游戏 · "+data.Hero(current)["name"]));
                 }
             }
-            if(mode==2)Hover(now);
+            Hover(now);
             if(feedbackUntil>0 && now>=feedbackUntil)CancelRefresh();
             PaintLabels();
             if(scanning || now<nextScan)return;
             // The player may have traded champions in the final seconds of draft.
-            bool hud=mode==2 && !manual && !hudConfirmed && now>=nextHud;
+            bool retry=heroRemaining>0;
+            bool hud=mode==2 && !manual && !hudConfirmed && (retry || now>=nextHud);
             if(mode==2 && !opt.cards && !hud)return;
             if(hud)nextHud=now+3500;
-            nextScan=now+(mode==1?(seated==null?1250:480):(refreshRemaining>0?180:visible.Length>0?240:480));
-            Scan(handle,area,mode,hud,epoch,opt.cards);
+            nextScan=now+(retry?300:mode==1?(seated==null?1250:480):(refreshRemaining>0?180:visible.Length>0?240:480));
+            Scan(handle,area,mode,hud,epoch,opt.cards && !retry);
         }
         [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr h);
         private void EndGame()
@@ -267,14 +312,13 @@ namespace Tide
         }
         private void Hover(long now)
         {
-            if(!opt.panel || refreshRemaining>0){expanded=false;return;}
+            if(!opt.panel || refreshRemaining>0 || heroRemaining>0){expanded=false;return;}
             var mouse=Cursor.Position;mouse.Offset(-bounds.X,-bounds.Y);
             float s=LabelLayout.Scale(bounds.Size);
             var hotspot=new Rectangle(LabelLayout.Corner(bounds.Size,s),new Size((int)(s*50),(int)(s*50)));
-            int width=current==null?304:OverlayArt.Width,height=current==null?84:OverlayArt.PanelHeight(opt);
-            var wide=new Rectangle(LabelLayout.PanelAt(bounds.Size,s,(int)(s*width)),new Size((int)(s*width),(int)(s*height)));
+            var wide=LabelLayout.PanelBounds(bounds.Size,s,PanelHero==null,opt,kind==1);
             if(hotspot.Contains(mouse) || (expanded && wide.Contains(mouse))){
-                if(!expanded && opt.cards)recovery.Trigger(now,false);
+                if(!expanded && kind==2 && opt.cards && current!=null)recovery.Trigger(now,false);
                 expanded=true;exitAt=now+1000;
             }
             else if(now>exitAt)expanded=false;
@@ -292,24 +336,27 @@ namespace Tide
                 return b;
             } catch { b.Dispose();throw; }
         }
-        private LobbyResult ReadLobby(IntPtr window,Rectangle area)
+        private LobbyResult ReadLobby(IntPtr window,Rectangle area,bool checkPlayer,bool forget)
         {
             if(lobby==null)lobby=new LobbyReader(Program.SiteDirectory);
+            if(forget)lobby.ForgetPlayer();
             var rects=LobbyReader.Areas(area.Size);
             var crops=new Bitmap[rects.Length];
             try {
                 crops[0]=Crop(window,area,rects[0]);crops[2]=Crop(window,area,rects[2]);
                 int mask=lobby.Probe(crops[0],crops[2],area.Size);
-                if(mask==0)return new LobbyResult();
-                if((mask&1)!=0)crops[1]=Crop(window,area,rects[1]);
+                if(mask==0 && !checkPlayer)return new LobbyResult();
+                if(checkPlayer || (mask&1)!=0)crops[1]=Crop(window,area,rects[1]);
                 if((mask&2)!=0)crops[3]=Crop(window,area,rects[3]);
-                return lobby.Read(crops,area.Size);
+                return lobby.Read(crops,area.Size,checkPlayer);
             } finally {foreach(var image in crops)if(image!=null)image.Dispose();}
         }
         private async void Scan(IntPtr window,Rectangle area,int mode,bool hud,int token,bool cards)
         {
             scanning=true;
             bool refresh=refreshRemaining>0;
+            bool requested=heroRemaining>0, forget=heroRemaining==HeroAttempts;
+            bool checkPlayer=requested || (!manual && inLobby && clock.ElapsedMilliseconds-lastLobby<5000);
             string[] held=opt.held??new string[0];
             bool verify=mode==2 && cards && data.IconsCurrent && current!=null && held.Length<6;
             string[] toCheck=verify && !refresh?heldTracker.Due(clock.ElapsedMilliseconds):new string[0];
@@ -326,7 +373,7 @@ namespace Tide
                 string match=null;
                 string[] offer=new string[0];
                 await Task.Run(()=>{
-                    if(mode==1){found=ReadLobby(window,area);return;}
+                    if(mode==1){found=ReadLobby(window,area,checkPlayer,forget);return;}
                     if(hud){
                         if(lobby==null)lobby=new LobbyReader(Program.SiteDirectory);
                         using(var crop=Crop(window,area,LobbyReader.HudArea(area.Size))) hudHero=lobby.ReadHud(crop,area.Size);
@@ -369,7 +416,7 @@ namespace Tide
                 if(disposed || token!=epoch || !opt.enabled || GetForegroundWindow()!=window)return;
                 if(mode==1) {
                     if(found==null || !found.Active) {
-                        seated=null;benchKey=null;candidateHero=null;confirmed=0;
+                        seated=null;benchKey=null;AcceptHeroSample(null);
                         if(inLobby && clock.ElapsedMilliseconds-lastLobby>90000){inLobby=false;if(!manual)current=null;}
                         Status("等待进入选人界面");
                     } else {
@@ -380,11 +427,12 @@ namespace Tide
                         }
                         lastLobby=clock.ElapsedMilliseconds;
                         seated=found;benchKey=string.Join(",",found.Bench)+"/"+string.Join(";",found.Slots.Select(r=>r.ToString()));
-                        ConfirmHero(found.Hero);
-                        Status("备战席已识别 "+found.Bench.Count(id=>data.Hero(id)!=null)+" 位"+(current!=null?" · "+data.Hero(current)["name"]:" · 等待确认英雄"));
+                        AcceptHeroSample(found.Hero);
+                        string hero=PanelHero;
+                        Status("备战席已识别 "+found.Bench.Count(id=>data.Hero(id)!=null)+" 位"+(hero!=null?" · "+data.Hero(hero)["name"]:" · 等待确认英雄"));
                     }
                 } else {
-                    if(hud && !manual){ ConfirmHero(hudHero);if(candidateHero!=null)nextHud=clock.ElapsedMilliseconds+300; }
+                    if(hud && !manual){ AcceptHeroSample(hudHero);if(candidateHero!=null)nextHud=clock.ElapsedMilliseconds+300; }
                     if(cards && opt.cards){
                         string[] oldSlots=visible;
                         AcceptOffer(offer);
@@ -430,16 +478,18 @@ namespace Tide
             lastRendered=null;feedback=added.Length==1?"已拿 · "+data.Aug(added[0]):"已补记 "+added.Length+" 张";feedbackUntil=now+2300;
             if(HeldConfirmed!=null)HeldConfirmed(current,added,opt.sessionRevision);
         }
-        private void ConfirmHero(string hero)
+        private bool ConfirmHero(string hero)
         {
-            if(manual)return;
-            if(data.Hero(hero)==null){confirmed=0;candidateHero=null;return;}
-            if(candidateHero!=hero){candidateHero=hero;confirmed=1;return;}
-            if(++confirmed<2)return;
+            if(manual)return false;
+            if(data.Hero(hero)==null){confirmed=0;candidateHero=null;return false;}
+            if(candidateHero!=hero){candidateHero=hero;confirmed=1;return false;}
+            if(++confirmed<2)return false;
             if(kind==2)hudConfirmed=true;
-            if(current==hero)return;
+            else lastLobbyHero=clock.ElapsedMilliseconds;
+            if(current==hero)return true;
             ClearHeldCheck();current=hero;lastRendered=null;
             Status("已识别 "+data.Hero(hero)["name"],hero);
+            return true;
         }
         private void Track(string[] cards)
         {
@@ -460,7 +510,9 @@ namespace Tide
         }
         private void PaintLabels()
         {
-            string key=kind+"|"+current+"|"+expanded+"|"+benchKey+"|"+feedback+"|"+(misses>0?"hidden":string.Join(",",visible));
+            string hero=PanelHero;
+            bool waiting=hero==null;
+            string key=kind+"|"+hero+"|"+expanded+"|"+benchKey+"|"+feedback+"|"+(misses>0?"hidden":string.Join(",",visible));
             if(lastRendered==key)return;
             int n=0;
             float s=LabelLayout.Scale(bounds.Size);
@@ -481,16 +533,19 @@ namespace Tide
                         ShowTile(n++,badge,LabelLayout.AtCard(points[i],bounds.Size,badge.Size));
                 }
             }
-            if(kind==2 && opt.panel) {
-                using(var panel=expanded?art.Panel(current,opt,s):art.Dock(current,s,feedback))
+            if(opt.panel) {
+                using(var panel=expanded?art.Panel(hero,opt,s,kind==1,feedback):art.Dock(hero,s,feedback))
                     ShowTile(n++,panel,expanded?LabelLayout.PanelAt(bounds.Size,s,panel.Width):LabelLayout.DockAt(bounds.Size,s,panel.Width));
             }
-            if(kind==2 && opt.panel && opt.cards && expanded && current!=null){
+            var action=LabelLayout.ActionFor(kind==1,waiting,opt);
+            if(opt.panel && expanded && action!=RescanAction.None){
                 if(rescanButton==null){
                     rescanButton=new RescanButton();
-                    rescanButton.Click+=RequestRescan;
+                    rescanButton.MouseClick+=RequestRescan;
                 }
-                Point location=LabelLayout.RescanAt(bounds.Size,s).Location;
+                buttonAction=action;
+                rescanButton.AccessibleName=action==RescanAction.Hero?"重新识别本局英雄":"重新识别当前海克斯卡牌";
+                Point location=LabelLayout.RescanAt(bounds.Size,s,waiting).Location;
                 location.Offset(bounds.Location);
                 using(var button=OverlayArt.RescanTile(s))rescanButton.Present(button,location);
             } else HideRescan();

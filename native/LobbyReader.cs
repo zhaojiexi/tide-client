@@ -30,6 +30,7 @@ namespace Tide
         private readonly List<Portrait> portraits = new List<Portrait>();
         private readonly Dictionary<string, string> labels = new Dictionary<string, string>();
         private readonly TextReader text = new TextReader();
+        private readonly System.Diagnostics.Stopwatch playerMiss = new System.Diagnostics.Stopwatch();
         private readonly Cache[] cache = new Cache[11];
         private static readonly Point[] samples = MakeSamples();
         private static readonly int[] neighbors = MakeNeighbors();
@@ -121,7 +122,16 @@ namespace Tide
                    (s.Contains("选择") && s.Contains("英雄"));
         }
 
-        internal LobbyResult Read(Bitmap[] crops, Size client)
+        // Called only by the capture worker. A user retry must also reconsider
+        // an unchanged portrait or name which previously failed to match.
+        internal void ForgetPlayer()
+        {
+            playerMiss.Reset();
+            cache[10] = null;
+            text.ForgetPlayer();
+        }
+
+        internal LobbyResult Read(Bitmap[] crops, Size client,bool checkPlayer=false)
         {
             var result = new LobbyResult();
             if (crops == null || portraits.Count == 0 || client.Width < 640 || client.Height < 360) return result;
@@ -131,6 +141,8 @@ namespace Tide
             if (crops.Length > 3 && Fits(crops[2], a[2]) && Fits(crops[3], a[3]) && IsPrompt(new Pixels(crops[2])))
             {
                 ReadCards(new Pixels(crops[3]), a[3], client, ids, slots);
+                if(checkPlayer && Fits(crops[1],a[1]))
+                    result.Hero=MyHero(new Pixels(crops[1]),a[1],client);
                 // A choice is a candidate, never evidence of the selected hero.
                 result.Active = result.Cards = true;
                 result.Bench = ids.ToArray();
@@ -178,6 +190,9 @@ namespace Tide
                 row = i;
             }
             if (row < 0) return null;
+            // An incomplete fade-in can leave an unrecognized name cached.
+            // Retry only the player's row, without rescanning all bench slots.
+            if (playerMiss.ElapsedMilliseconds >= 2000) ForgetPlayer();
             Rectangle face = Local(Box(client, 85, 160 + 120*row, 171, 246 + 120*row), area);
             string icon = Match(p, face, 10);
             Rectangle tag = Local(Box(client, 188, 176 + 120*row, 330, 206 + 120*row), area);
@@ -185,9 +200,12 @@ namespace Tide
             string byName;
             // A skin can completely replace the standard portrait. Only accept
             // a whole known title or name. Conflicting evidence stays unknown.
+            string match = icon;
             if (name.Length >= 2 && labels.TryGetValue(name, out byName) && byName != null)
-                return icon == null || icon == byName ? byName : null;
-            return icon;
+                match = icon == null || icon == byName ? byName : null;
+            if (match == null) playerMiss.Start();
+            else playerMiss.Reset();
+            return match;
         }
 
         private void ReadCards(Pixels p, Rectangle area, Size client, List<string> ids, List<Rectangle> slots)
@@ -473,6 +491,7 @@ namespace Tide
         {
             private readonly OcrEngine engine;
             private readonly Cache[] prior = new Cache[9];
+            internal void ForgetPlayer() { prior[2]=null; }
 
             internal TextReader()
             {

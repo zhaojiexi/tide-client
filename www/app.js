@@ -542,7 +542,7 @@ function showOverlay() {
     <div class="overlay-controls">
       <label class="overlay-toggle"><strong>实战识别</strong><small>下次启动沿用此设置</small>
         <input type="checkbox" role="switch" aria-label="实战识别" data-overlay="enabled" ${overlay.enabled?'checked':''} ${bridge?'':'disabled'}></label>
-      <p>请使用无边框窗口。仅在游戏位于前台时识别局部画面，图像在本机处理，不保存截图，不自动选牌。</p>
+      <p>悬停右上角入口，点「重新识别」。选人时识别英雄，局内确认英雄后刷新三选一。仅处理前台 LOL 窗口的局部画面，不保存截图，不自动选牌。</p>
       <div class="overlay-options">${options.map(([key,label])=>
         `<label class="checkline"><input type="checkbox" data-overlay="${key}" ${overlay[key]?'checked':''}>${label}</label>`).join('')}</div>
     </div>

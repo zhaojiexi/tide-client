@@ -116,9 +116,10 @@ namespace Tide
         internal static readonly Color Gold = Color.FromArgb(243,205,120), Mint = Color.FromArgb(112,235,207),
             White = Color.FromArgb(240,244,249), Gray = Color.FromArgb(172,188,209), Dim = Color.FromArgb(133,153,178);
         private static readonly Color Border = Color.FromArgb(92,120,149);
-        internal const int Width = 362, Height = 657;
-        internal static int PanelHeight(OverlayOptions opt)
+        internal const int Width = 362, Height = 657, WaitingWidth = 308, WaitingHeight = 96;
+        internal static int PanelHeight(OverlayOptions opt,bool lobby=false)
         {
+            if(lobby)return 585;
             int count=opt.held==null?0:Math.Min(6,opt.held.Length);
             return 579+26*((count+1)/2);
         }
@@ -256,15 +257,15 @@ namespace Tide
             }
             if(i==0) Text(g,"暂无记录",86,y,150,27,12,Dim);
         }
-        internal Bitmap Panel(string hero,OverlayOptions opt,float scale)
+        internal Bitmap Panel(string hero,OverlayOptions opt,float scale,bool lobby=false,string heroFeedback=null)
         {
             var h=Data.Hero(hero);
-            if(h==null) return Tile(304,84,scale,g=>{
-                Box(g,1,1,302,82,11,Color.FromArgb(234,16,19,24),Border);
-                Text(g,"正在确认本局英雄",16,9,270,30,16,Gold,true);
-                Text(g,"可在潮汐海斗主窗口手动切换英雄",16,41,275,26,13,Gray);
+            if(h==null) return Tile(WaitingWidth,WaitingHeight,scale,g=>{
+                Box(g,1,1,WaitingWidth-2,WaitingHeight-2,11,Color.FromArgb(242,14,22,33),Border);
+                Text(g,heroFeedback??"等待确认本局英雄",14,11,280,28,16,Gold,true);
+                Text(g,lobby?"选好英雄后点击右侧按钮":"也可在主窗口手动锁定英雄",14,51,184,27,13,Gray);
             });
-            int height=PanelHeight(opt);
+            int height=PanelHeight(opt,lobby);
             return Tile(Width,height,scale,g=>{
                 int alpha=opt.opacity==0?146:opt.opacity==2?255:221;
                 Box(g,1,1,Width-2,height-2,12,Color.FromArgb(alpha,16,19,27),Color.FromArgb(160,119,136,160));
@@ -313,10 +314,16 @@ namespace Tide
                     Text(g,OverlayData.Short(skills[3])+" 场",255,341,91,27,12,Gray,false,2);
                 }
                 Line(g,377);
-                Text(g,"海克斯胜率",14,385,87,24,13,White,true);
-                Text(g,opt.stage>0?"第 "+opt.stage+" 轮 · 缺失看综合":"综合 · 全分段",100,385,146,24,11,Gray);
-                if(!opt.cards)Text(g,"选牌标注已关",246,385,102,24,11,Dim,false,2);
-                y=414;
+                if(lobby){
+                    Text(g,"本局英雄",14,385,78,24,13,White,true);
+                    Text(g,heroFeedback??(opt.manual?"已手动锁定":"换英雄后可重新识别"),94,385,157,24,12,Gray);
+                    Line(g,415);
+                }
+                int offset=lobby?38:0;
+                Text(g,"海克斯胜率",14,385+offset,87,24,13,White,true);
+                Text(g,opt.stage>0?"第 "+opt.stage+" 轮 · 缺失看综合":lobby?"综合 · 全分段":"综合 · 三选一",100,385+offset,146,24,11,Gray);
+                if(!lobby && !opt.cards)Text(g,"选牌标注已关",246,385,102,24,11,Dim,false,2);
+                y=414+offset;
                 foreach(var id in Data.Popular(hero,opt.stage).Take(3)){
                     bool fallback; var stat=Data.Card(hero,id,opt.stage,out fallback);
                     Icon(g,"augments",id,15,y,22);
@@ -325,17 +332,19 @@ namespace Tide
                     Text(g,OverlayData.Short(stat[1])+" 场",255,y,91,22,12,Gray,false,2);
                     y+=27;
                 }
-                Line(g,504);
-                var held=(opt.held??new string[0]).Take(6).ToArray();
-                Text(g,"本局已拿符文",14,509,104,24,13,White,true);
-                Text(g,held.Length+" / 6",115,509,50,24,12,Mint,true);
-                string note=!Data.IconsCurrent || !opt.cards || !opt.enabled?"主窗口手动添加":
-                    held.Length==0?"待确认 · 可手动添加":"主窗口可补记或移除";
-                Text(g,note,158,509,190,24,11,Gray,false,2);
-                for(int i=0;i<held.Length;i++){
-                    int tx=15+(i%2)*170,ty=535+(i/2)*26;
-                    Icon(g,"augments",held[i],tx,ty,21);
-                    Text(g,Data.Aug(held[i]),tx+26,ty,141,21,12,White);
+                if(!lobby){
+                    Line(g,504);
+                    var held=(opt.held??new string[0]).Take(6).ToArray();
+                    Text(g,"本局已拿符文",14,509,104,24,13,White,true);
+                    Text(g,held.Length+" / 6",115,509,50,24,12,Mint,true);
+                    string note=!Data.IconsCurrent || !opt.cards || !opt.enabled?"主窗口手动添加":
+                        held.Length==0?"待确认 · 可手动添加":"主窗口可补记或移除";
+                    Text(g,note,158,509,190,24,11,Gray,false,2);
+                    for(int i=0;i<held.Length;i++){
+                        int tx=15+(i%2)*170,ty=535+(i/2)*26;
+                        Icon(g,"augments",held[i],tx,ty,21);
+                        Text(g,Data.Aug(held[i]),tx+26,ty,141,21,12,White);
+                    }
                 }
                 Line(g,height-40);
                 Text(g,Data.Patch+"  ·  "+Data.Day+"  ·  "+OverlayData.Short(Data.Games)+" 局",14,height-35,235,26,11,Gray);
