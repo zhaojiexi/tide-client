@@ -18,6 +18,12 @@ namespace Tide
         private readonly CancellationTokenSource stopping = new CancellationTokenSource();
         private readonly JavaScriptSerializer json = new JavaScriptSerializer();
         private Statistics stats;
+        private GameOverlay gameLayer;
+        private OverlayPreview demo;
+        private Task<OverlayData> pendingData;
+        private string layerPath;
+        private int optionsRevision;
+        private OverlayOptions overlayOptions = new OverlayOptions { hero = "157", opacity = 1, held = new string[0], candidates = new string[0] };
         private bool busy;
         private bool clientBusy, checkedOnLaunch;
         private ReleaseUpdater.Package offered;
@@ -29,7 +35,7 @@ namespace Tide
 
         internal MainWindow()
         {
-            Text = Program.Title;
+            Text = Program.Title + "  ·  局内版 " + Program.Version;
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleMode = AutoScaleMode.None;
@@ -43,7 +49,11 @@ namespace Tide
             browser.Dock = DockStyle.Fill;
             Controls.Add(browser);
             Shown += Open;
-            FormClosed += delegate { stopping.Cancel(); };
+            FormClosed += delegate {
+                stopping.Cancel();
+                if (gameLayer != null) gameLayer.Dispose();
+                if (demo != null && !demo.IsDisposed) demo.Close();
+            };
         }
 
         protected override void OnHandleCreated(EventArgs args)
@@ -59,7 +69,7 @@ namespace Tide
             try
             {
                 if (Program.SmokeTest || Program.UpdateId != null) Watchdog();
-                var dataTask = Task.Run(() => Statistics.Open());
+                var dataTask = Task.Run(() => Program.SmokeTest ? new Statistics("") : Statistics.Open());
                 CoreWebView2Environment.SetLoaderDllFolderPath(Program.SdkDirectory);
                 var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Program.AppHome, "webview"));
                 if (stopping.IsCancellationRequested) return;
@@ -157,6 +167,82 @@ namespace Tide
             Program.SmokeLog("status=" + state + " " + message);
         }
 
+        private Task<OverlayData> GetOverlayData()
+        {
+            string path=stats.DataPath;
+            if(pendingData==null || pendingData.IsFaulted || layerPath!=path)
+            {
+                if(demo!=null && !demo.IsDisposed)demo.Close();
+                layerPath=path;
+                pendingData=Task.Run(()=>new OverlayData(path));
+            }
+            return pendingData;
+        }
+
+        private void OverlayStatus(string status,string hero,bool reset)
+        {
+            if (stopping.IsCancellationRequested) return;
+            var message=new { type="overlay",status=status,hero=hero,reset=reset,
+                              inSession=gameLayer!=null && gameLayer.InSession };
+            browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(message));
+            Program.SmokeLog("Overlay: "+status);
+        }
+        private void NotifyHeld(string hero,string[] ids,int revision)
+        {
+            if (stopping.IsCancellationRequested) return;
+            var message=new { type="confirmed-held", hero=hero, ids=ids, revision=revision };
+            browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(message));
+        }
+        private void NotifyOffer(string hero,string[] ids,int revision)
+        {
+            if(stopping.IsCancellationRequested)return;
+            var message=new { type="last-offer", hero=hero, ids=ids, revision=revision };
+            browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(message));
+        }
+
+        private async Task ConfigureOverlay(string input)
+        {
+            try
+            {
+                if(input.StartsWith("overlay:",StringComparison.Ordinal))
+                {
+                    if(input.Length>2048)return;
+                    var value=json.Deserialize<OverlayOptions>(input.Substring(8));
+                    if(value==null || value.stage<0 || value.stage>4 || value.opacity<0 || value.opacity>2)return;
+                    overlayOptions=value;
+                    int revision=++optionsRevision;
+                    if(!value.enabled || Program.SmokeTest)
+                    {
+                        if(gameLayer!=null)gameLayer.Configure(value);
+                        return;
+                    }
+                    var task=GetOverlayData();
+                    var data=await task;
+                    if(stopping.IsCancellationRequested || revision!=optionsRevision || task!=pendingData || layerPath!=stats.DataPath)return;
+                    if(gameLayer==null){
+                        gameLayer=new GameOverlay(data,OverlayStatus);
+                        gameLayer.HeldConfirmed+=NotifyHeld;
+                        gameLayer.LastOffer+=NotifyOffer;
+                    } else gameLayer.UpdateData(data);
+                    gameLayer.Configure(value);
+                }
+                else if(input=="preview:lobby" || input=="preview:panel" || input=="preview:cards")
+                {
+                    var task=GetOverlayData();
+                    var data=await task;
+                    if(stopping.IsCancellationRequested || task!=pendingData || layerPath!=stats.DataPath)return;
+                    if(demo!=null && !demo.IsDisposed)demo.Close();
+                    demo=new OverlayPreview(data,overlayOptions,input.Substring(8));
+                    demo.Show(this);
+                }
+            }
+            catch(Exception ex)
+            {
+                Program.SmokeLog(ex.ToString());
+                OverlayStatus("浮窗加载失败，请检查本地数据和图标。",null,false);
+            }
+        }
+
         private void ClientStatus(string state, string message)
         {
             if (stopping.IsCancellationRequested) return;
@@ -169,6 +255,7 @@ namespace Tide
         private async Task ClientRequest(string request)
         {
             if (clientBusy) return;
+            if (Program.SmokeTest) { ClientStatus("current","离线预览，未联网检查客户端。");return; }
             bool install = request == "client-install";
             if (request == "client-check-auto")
             {
@@ -210,6 +297,40 @@ namespace Tide
             finally { clientBusy = false; }
         }
 
+        internal void Reopen()
+        {
+            if(stopping.IsCancellationRequested)return;
+            if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
+            Activate();
+            if(browser.CoreWebView2!=null && IsPage(browser.CoreWebView2.Source))
+                browser.CoreWebView2.PostWebMessageAsJson("{\"type\":\"reopen\"}");
+        }
+
+        private void StartupRequest(string request)
+        {
+            bool enabled=false, available=false;
+            string message="";
+            try
+            {
+                string folder=Program.SmokeTest ? Path.Combine(Program.AppHome,"mock-startup")
+                    : Environment.GetFolderPath(Environment.SpecialFolder.Startup);
+                var option=new StartupShortcut(folder,Application.ExecutablePath);
+                enabled=option.Enabled;
+                available=true;
+                if(request!="startup-query") option.SetEnabled(request=="startup-on");
+                enabled=option.Enabled;
+                if(option.DifferentCopy) message="开机启动指向另一份潮汐海斗。关闭后重新开启，即可改用当前程序。";
+            }
+            catch(InvalidDataException ex) { available=false; message=ex.Message; }
+            catch(Exception ex)
+            {
+                Program.SmokeLog("Startup: "+ex.GetType().Name);
+                message="无法读取或保存启动项，请检查当前用户的启动文件夹权限。";
+            }
+            var result=new {type="startup-option",enabled=enabled,available=available,message=message};
+            browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(result));
+        }
+
         private async void OnMessage(object sender, CoreWebView2WebMessageReceivedEventArgs args)
         {
             if (!IsPage(args.Source)) return;
@@ -217,6 +338,8 @@ namespace Tide
             try { request = args.TryGetWebMessageAsString(); }
             catch (ArgumentException) { return; }
             if (string.IsNullOrEmpty(request)) return;
+            if (request=="startup-query" || request=="startup-on" || request=="startup-off")
+            { StartupRequest(request);return; }
             if (request.StartsWith("client-", StringComparison.Ordinal)) { await ClientRequest(request); return; }
             if (request == "app-ready" && Program.UpdateId != null)
             {
@@ -224,6 +347,8 @@ namespace Tide
                 Program.UpdateId = null;
                 return;
             }
+            if (request.StartsWith("overlay:",StringComparison.Ordinal) || request.StartsWith("preview:",StringComparison.Ordinal))
+            { await ConfigureOverlay(request); return; }
             if (busy) { Status("checking", "正在检查统计数据…"); return; }
             if (request == "settings")
             {
@@ -246,6 +371,7 @@ namespace Tide
                     if (stopping.IsCancellationRequested) return;
                     next.SaveSource();
                     stats = next;
+                    if(demo!=null && !demo.IsDisposed)demo.Close();
                     Status("saved", stats.Source.Length == 0 ? "已切回内置数据。" : "数据源已保存。");
                 }
                 else if (stats.Source.Length == 0)
@@ -254,7 +380,10 @@ namespace Tide
                 {
                     Status("checking", "正在检查统计数据…");
                     bool changed = await stats.Update(stopping.Token);
-                    if (changed) Status("updated", "已更新统计数据。");
+                    if (changed) {
+                        if(demo!=null && !demo.IsDisposed)demo.Close();
+                        Status("updated", "已更新统计数据。");
+                    }
                     else Status("current", "本地统计数据已是最新。");
                 }
             }
@@ -309,10 +438,106 @@ namespace Tide
                 Directory.CreateDirectory(Path.GetDirectoryName(Program.ScreenshotPath));
                 using (var image = File.Create(Program.ScreenshotPath))
                     await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, image);
-                ExitCode = ready >= 3 ? 0 : 2;
+                var overlayData=await GetOverlayData();
+                using(var preview=new OverlayPreview(overlayData,overlayOptions,"panel")) preview.Export(Program.AppHome);
+                var desktop=await core.ExecuteScriptAsync(@"(() => {
+                    const get=s=>document.querySelector(s), click=s=>get(s).click();
+                    const action=(key,value)=>click('[data-do='+key+'][data-value='+JSON.stringify(value)+']');
+                    const result={};
+                    result.dataBar=!!get('.data-bar .data-check') && !!get('#home-auto-update') &&
+                        get('.data-bar .data-times').innerText.includes(data.date) &&
+                        get('.data-bar .data-times').innerText.includes(beijingTime(data.build));
+                    const auto=get('#home-auto-update');
+                    auto.click(); result.autoDataOff=!state.autoUpdate;
+                    auto.click(); result.autoDataOn=state.autoUpdate;
+                    localStorage.removeItem('autoUpdate');
+                    click('[data-do=heroes]');
+                    const search=get('#hero-search');
+                    search.value='厄运小姐'; search.dispatchEvent(new Event('input',{bubbles:true}));
+                    action('hero','21');
+                    result.search=get('h1').innerText==='厄运小姐';
+                    action('stage','2');
+                    result.round=!!get('#ranking-rows .row .rate') && !!get('[data-do=stage][aria-pressed=true]');
+                    click('#ranking-rows [data-do=detail]');
+                    result.single=document.querySelectorAll('.round-detail').length===5;
+                    click('#modal [data-do=close]');
+                    action('page','pairs'); result.pairs=!!get('.pairs .pair');
+                    action('page','build'); result.build=!!get('.build-row') && !!get('.equipment .item-row');
+                    action('buildPage','skills'); result.skill=!!get('.item-row.skill');
+                    action('buildPage','boots'); result.boots=!!get('.build-details .item-row');
+                    action('page','rank'); click('[data-do=heroes]'); action('hero','157');
+                    const heldId=String(hero().pairs[0][0]);
+                    const picked={hero:state.hero,id:heldId,revision:sessionRevision};
+                    receiveOffer({hero:state.hero,ids:[heldId,String(hero().pairs[0][1])],revision:sessionRevision});
+                    action('pick','held');
+                    result.lastOffer=!!get('.recent-title') && get('.picker-row').dataset.value===heldId;
+                    click('#modal [data-do=close]');
+                    receiveHeld(picked); receiveHeld(picked);
+                    result.heldOnce=state.held.length===1 && !!get('.held-icon') && lastOffer.length===0;
+                    action('page','pairs');
+                    result.heldPair=!!get('.collection .tagged') && !!get('.pairs .pair');
+                    action('page','rank');
+                    action('unhold',heldId); receiveHeld(picked);
+                    result.removalWins=state.held.length===0;
+                    const valid={hero:state.hero,id:heldId,revision:sessionRevision};
+                    receiveHeld(valid);
+                    receiveOverlay({inSession:false,reset:true});
+                    receiveHeld(valid);
+                    result.endClears=state.held.length===0 && lastOffer.length===0 && !get('.held-icon');
+                    const revision=gameRevision;
+                    const recovered=hero().pairs[0].slice(0,2).map(String);
+                    receiveHeld({hero:state.hero,ids:[...recovered,recovered[0]],revision:sessionRevision});
+                    result.batch=state.held.length===2 && recovered.every(id=>state.held.includes(id));
+                    click('[data-do=reset]');
+                    result.resetHistory=gameRevision>revision && state.held.length===0;
+                    click('#overlay-launch');
+                    const live=get('[data-overlay=enabled]');
+                    result.defaultOn=live.checked;
+                    result.browseKeepsAuto=get('[data-do=heroMode][aria-pressed=true]').dataset.value==='auto';
+                    result.noBanner=!get('.overlay-warning');
+                    live.click();
+                    result.rememberOff=!live.checked && localStorage.getItem('overlayEnabled')==='false';
+                    live.click();
+                    result.rememberOn=live.checked && localStorage.getItem('overlayEnabled')==='true';
+                    localStorage.removeItem('overlayEnabled');
+                    result.preview=document.querySelectorAll('[data-do=preview]').length===3;
+                    action('heroMode','lock'); result.lock=get('[data-do=heroMode][aria-pressed=true]').dataset.value==='lock';
+                    action('heroMode','auto'); result.auto=get('[data-do=heroMode][aria-pressed=true]').dataset.value==='auto';
+                    return {pass:Object.values(result).every(Boolean),result};
+                })()");
+                Program.SmokeLog("desktop="+desktop);
+                var opened=await core.ExecuteScriptAsync("document.querySelector('#modal').innerText");
+                Program.SmokeLog("overlay-settings="+opened);
+                await Task.Delay(180);
+                using(var settingsImage=File.Create(Path.Combine(Program.AppHome,"overlay-settings.png")))
+                    await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,settingsImage);
+                await core.ExecuteScriptAsync("modal.close();document.querySelector('.data-bar .data-check').click()");
+                bool startupOk=await WaitStartupOption(core,false);
+                if(startupOk) {
+                    using(var image=File.Create(Path.Combine(Program.AppHome,"settings.png")))
+                        await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,image);
+                    await core.ExecuteScriptAsync("document.querySelector('#startup-option').click()");
+                    startupOk=await WaitStartupOption(core,true);
+                    if(startupOk) {
+                        await core.ExecuteScriptAsync("document.querySelector('#startup-option').click()");
+                        startupOk=await WaitStartupOption(core,false);
+                    }
+                }
+                Program.SmokeLog("startup-option="+startupOk);
+                ExitCode = ready >= 3 && desktop.Contains("\"pass\":true") && startupOk ? 0 : 2;
                 Close();
             }
             catch (Exception ex) { Fail(ex); }
+        }
+
+        private static async Task<bool> WaitStartupOption(CoreWebView2 core,bool enabled)
+        {
+            for(int i=0;i<25;i++){
+                await Task.Delay(100);
+                string result=await core.ExecuteScriptAsync("document.querySelector('#startup-option:enabled')?.checked");
+                if(result==(enabled?"true":"false"))return true;
+            }
+            return false;
         }
 
         private void Fail(Exception ex)

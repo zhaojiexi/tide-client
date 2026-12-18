@@ -1,0 +1,120 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+using System.Web.Script.Serialization;
+using Map=System.Collections.Generic.Dictionary<string,object>;
+using Tide;
+class EndToEnd {
+    static Dictionary<string,int> cells;
+    static Bitmap atlas;
+    static Dictionary<string,string> names;
+        static Bitmap Scene(Size screen, string[] ids)
+    {
+        var band = CardReader.Band(screen);
+        var bmp = new Bitmap(band.Width, band.Height);
+        using (var gr = Graphics.FromImage(bmp))
+        using (var font = new Font("Microsoft YaHei", (float)(26 * screen.Height / 1080.0),FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var fg = new SolidBrush(Color.FromArgb(245,235,205)))
+        using (var bg = new SolidBrush(Color.FromArgb(45,38,70)))
+        using (var edge = new Pen(Color.FromArgb(210,180,70), (float)(screen.Height/360.0)))
+        using (var format = new StringFormat())
+        {
+            gr.Clear(Color.FromArgb(40,75,50));
+            gr.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            format.Alignment = StringAlignment.Center;
+            format.LineAlignment = StringAlignment.Center;
+            for(int i=0; i<ids.Length; ++i)
+            {
+                if (ids[i]=="") continue;
+                int cx = screen.Width/2 + (int)Math.Round((i - (ids.Length-1)*.5)*369*screen.Height/1080.0)-band.X;
+                int rx = (int)(125.0 * screen.Height/1080.0);
+                gr.FillRectangle(bg, cx-rx, 0, rx*2, bmp.Height);
+                gr.DrawRectangle(edge, cx-rx, -5, rx*2, bmp.Height+10);
+                gr.DrawString(names[ids[i]], font, fg, cx, (float)(.41*screen.Height - band.Y), format);
+            }
+        }
+        return bmp;
+    }
+    static void Stamp(Bitmap img,string id,int x,int y,int size,int opacity=255){
+        int index=cells["augments/"+id];
+        using(var g=Graphics.FromImage(img)){
+            g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+            g.DrawImage(atlas,new Rectangle(x,y,size,size),index%24*52+1,index/24*52+1,50,50,GraphicsUnit.Pixel);
+            if(opacity<255) using(var b=new SolidBrush(Color.FromArgb(255-opacity,30,30,30))) g.FillRectangle(b,x,y,size,size);
+        }
+    }
+    static Bitmap Canvas(Size size,bool noise=false){
+        var roi=HeldIconReader.Area(size);
+        var bmp=new Bitmap(roi.Width,roi.Height);
+        using(var g=Graphics.FromImage(bmp)) g.Clear(Color.FromArgb(28,35,40));
+        if(noise){
+            Random gen=new Random(129);
+            using(var g=Graphics.FromImage(bmp))for(int i=0;i<120;i++){
+                int c=gen.Next(45,225);
+                using(var brush=new SolidBrush(Color.FromArgb(c,c,c)))g.FillRectangle(brush,gen.Next(bmp.Width),gen.Next(bmp.Height),gen.Next(3,18),gen.Next(2,10));
+            }
+        }
+        return bmp;
+    }
+
+    [MTAThread]
+    static int Main(string[] args) {
+        string root=Path.GetFullPath(args[0]);
+        var js=new JavaScriptSerializer{MaxJsonLength=33554432};
+        Map stats=(Map)js.DeserializeObject(File.ReadAllText(root+"/data/stats.json"));
+        Map aug=(Map)stats["augments"];
+        names=aug.ToDictionary(x=>x.Key,x=>(string)((Map)x.Value)["name"]);
+        cells=js.Deserialize<Dictionary<string,int>>(File.ReadAllText(root+"/assets/overlay.json"));
+        atlas=new Bitmap(root+"/assets/overlay.png");
+        var reader=new CardReader(names);
+        var held=new HeldIconReader(root);
+        var random=new Random(1394);
+        var groups=aug.Keys.GroupBy(id=>(string)((Map)aug[id])["rarity"]).Select(g=>g.OrderBy(v=>random.Next()).ToArray()).ToList();
+        string[] empty=new string[0];
+        int wrong=0;
+        foreach(bool noisy in new[]{false,true})foreach(int h in new[]{1080,720,1440}){
+            int total=0,titles=0,good=0,missed=0,bad=0,falsePositives=0;
+            var size=new Size(h*16/9,h);
+            using(var bg=Canvas(size,noisy)){
+                byte[] before=HeldIconReader.Baseline(bg,size);
+                if(before==null)throw new Exception("No baseline");
+                foreach(string[] group in groups) for(int j=0;j<group.Length;j+=3){
+                    var cards=new[]{group[j],group[(j+1)%group.Length],group[(j+2)%group.Length]};
+                    string[] ids;
+                    using(var screen=Scene(size,cards)){
+                        ids=reader.Read(screen,size);
+                        if(!ids.SequenceEqual(reader.Read(screen,size)))throw new Exception("Unstable");
+                    }
+                    bool complete=ids.Length==3 && ids.All(id=>!String.IsNullOrEmpty(id));
+                    for(int i=0;i<3 && j+i<group.Length;i++){
+                        ++total;
+                        if(ids.Length>i && ids[i]==cards[i]) ++titles;
+                        var t=new HeldTracker();
+                        t.Observe(ids,0,0,empty); t.Observe(ids,1,250,empty);t.Observe(empty,2,550,empty);
+                        string[] candidates=t.Due(790);string result=null;
+                        if(candidates.Length>0){
+                            Func<Bitmap,string> match=image=>complete?held.MatchNew(image,size,candidates,empty,before):held.Match(image,size,candidates);
+                            if(match(bg)!=null)++falsePositives;
+                            using(var after=(Bitmap)bg.Clone()){
+                                int side=h/30;
+                                int x=side+(total%11)*side*3/2, y=side+(total%3)*side*3/2;
+                                Stamp(after,cards[i],x,y,side);
+                                if(t.Verify(match(after),790)!=null)throw new Exception("First observation counted");
+                                result=t.Verify(match(after),1550);
+                            }
+                        }
+                        if(result==null)++missed;else if(result==cards[i])++good;else ++bad;
+                    }
+                }
+            }
+            wrong+=bad+falsePositives;
+            Console.WriteLine("{0}p total={1} titles={2} held={3} blank={4} wrong={5} unchanged_false_positive={6} noise={7}",h,total,titles,good,missed,bad,falsePositives,noisy);
+        }
+        atlas.Dispose();return wrong;
+    }
+}

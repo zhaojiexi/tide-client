@@ -1,0 +1,500 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace Tide
+{
+    internal sealed class GameOverlay : IDisposable
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativeRect { internal int Left, Top, Right, Bottom; }
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd,StringBuilder text,int length);
+        [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hwnd,out NativeRect rect);
+        [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hwnd,ref Point point);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd,out int pid);
+        private readonly Timer timer=new Timer{Interval=140};
+        private readonly Stopwatch clock=Stopwatch.StartNew();
+        private readonly List<PassiveLabel> labels=new List<PassiveLabel>();
+        private RescanButton rescanButton;
+        private int refreshRemaining;
+        private long feedbackUntil;
+        private string feedback;
+        private readonly Action<string,string,bool> notify;
+        private OverlayArt art;
+        private OverlayData data, queuedData;
+        private Dictionary<string,string> names;
+        private LobbyReader lobby;
+        private CardReader reader;
+        private HeldIconReader heldReader;
+        private readonly HeldTracker heldTracker=new HeldTracker();
+        private readonly RecoveryHistory recovery=new RecoveryHistory();
+        private string[] baselineIds;
+        private byte[] baselinePixels;
+        internal event Action<string,string[],int> HeldConfirmed;
+        internal event Action<string,string[],int> LastOffer;
+        private OverlayOptions opt=new OverlayOptions();
+        private bool disposed, scanning, expanded, manual, inLobby, hudConfirmed;
+        private IntPtr foreground, game;
+        private string current, lastStatus, candidateHero;
+        private int epoch, misses, confirmed;
+        private string[] visible=new string[0], prior=new string[0];
+        private long nextScan, nextHud, lastLobby, exitAt;
+        private Rectangle bounds;
+        private string benchKey, lastRendered;
+        private LobbyResult seated;
+        private int kind;
+        internal bool InSession { get { return inLobby || game!=IntPtr.Zero; } }
+
+        internal GameOverlay(OverlayData stats,Action<string,string,bool> post)
+        {
+            data=stats; notify=post; art=new OverlayArt(stats);
+            names=data.Augments.Keys.ToDictionary(id=>id,id=>data.Aug(id));
+            timer.Tick+=Tick;
+        }
+        // A statistics refresh must not lose the game handle, manual corrections
+        // or the end-of-game notification. Swap readers between capture jobs.
+        internal void UpdateData(OverlayData value)
+        {
+            if(data==value){queuedData=null;return;}
+            epoch++;
+            if(scanning){queuedData=value;return;}
+            var nextArt=new OverlayArt(value);
+            if(data.Patch!=value.Patch)recovery.DiscardOffers();
+            HideAll();ClearLabels();
+            art.Dispose();art=nextArt;data=value;queuedData=null;
+            names=data.Augments.Keys.ToDictionary(id=>id,id=>data.Aug(id));
+            reader=null;nextScan=nextHud=0;
+            if(data.Hero(current)==null){current=null;hudConfirmed=false;}
+        }
+        internal void Configure(OverlayOptions value)
+        {
+            if(opt.gameRevision!=value.gameRevision){
+                recovery.Reset();ClearLabels();epoch++;
+            } else {
+                recovery.Sync(opt.held,value.held);
+                if(opt.hero!=value.hero || !value.enabled || !value.cards) recovery.DiscardOffers();
+            }
+            if(opt.sessionRevision!=value.sessionRevision || opt.hero!=value.hero ||
+               !(opt.held??new string[0]).SequenceEqual(value.held??new string[0])){
+                ClearHeldCheck();epoch++;
+            }
+            if(opt.cards!=value.cards){
+                epoch++; visible=prior=new string[0]; misses=0; nextScan=0;
+                ClearHeldCheck();
+                CancelRefresh();
+            }
+            opt=value;
+            bool pin=value.manual && data.Hero(value.hero)!=null;
+            if(pin!=manual || (pin && current!=value.hero)){
+                epoch++; manual=pin; current=pin?value.hero:null;
+                ClearHeldCheck();
+                CancelRefresh();
+                candidateHero=null; confirmed=0; hudConfirmed=false; nextHud=nextScan=0;
+                Status(pin?"本局已锁定 "+data.Hero(current)["name"]:"等待自动识别英雄");
+            }
+            lastRendered=null;
+            if (value.enabled && (value.panel || value.bench || value.cards)) {
+                if (!timer.Enabled || timer.Interval==1000) { timer.Interval=140;timer.Start(); Status("等待英雄联盟窗口进入前台"); }
+            } else {
+                timer.Stop(); epoch++; HideAll(); ClearLabels();foreground=IntPtr.Zero;
+                // If disabled mid-game, only watch the known window for the game end.
+                if(game!=IntPtr.Zero){timer.Interval=1000;timer.Start();}
+                Status(value.enabled?"请先开启一项标注":"实战识别已关闭");
+            }
+        }
+        public void Dispose()
+        {
+            disposed=true;epoch++;
+            ClearHeldCheck();
+            timer.Stop();timer.Dispose();
+            if(rescanButton!=null)rescanButton.Dispose();
+            foreach(var label in labels) label.Dispose();
+            labels.Clear();art.Dispose();
+        }
+        private void Status(string text,string hero=null,bool reset=false)
+        {
+            if (disposed || (lastStatus==text && !reset && hero==null)) return;
+            lastStatus=text;notify(text,hero,reset);
+        }
+        private void ClearHeldCheck()
+        {
+            heldTracker.Clear();
+            baselineIds=null;baselinePixels=null;
+        }
+        private void ClearLabels()
+        {
+            CancelRefresh();
+            recovery.Cancel();
+            ClearHeldCheck();
+            visible=prior=new string[0];misses=0;seated=null;benchKey=null;lastRendered=null;
+            candidateHero=null;confirmed=0;expanded=false;exitAt=0;
+        }
+        private void HideAll(int from=0)
+        {
+            for(int i=from;i<labels.Count;i++) if(labels[i].Visible) labels[i].Hide();
+            if(from==0){lastRendered=null;HideRescan();}
+        }
+        private void HideRescan()
+        {
+            if(rescanButton!=null && rescanButton.Visible)rescanButton.Hide();
+        }
+        private void CancelRefresh()
+        {
+            refreshRemaining=0; feedbackUntil=0; feedback=null;
+        }
+        private void RequestRescan(object sender,EventArgs args)
+        {
+            if(disposed || !opt.enabled || !opt.cards || !opt.panel || !expanded || kind!=2 ||
+               current==null || game==IntPtr.Zero || GetForegroundWindow()!=game)return;
+            BeginRefresh();
+            // On the next regular tick the panel will already be out of the title band.
+            // This also avoids issuing a second capture while an old scan is completing.
+            try { PaintLabels(); }
+            catch(Exception) { ClearLabels(); HideAll(); Status("等待重新识别选牌"); }
+        }
+        private void BeginRefresh()
+        {
+            epoch++;
+            ClearHeldCheck();
+            recovery.Cancel();
+            recovery.Trigger(clock.ElapsedMilliseconds,true);
+            prior=visible=new string[0]; misses=0;
+            expanded=false; exitAt=0; lastRendered=null;
+            refreshRemaining=4; feedback="正在识别卡牌"; feedbackUntil=0;
+            nextScan=clock.ElapsedMilliseconds+65;
+        }
+        private void AcceptOffer(string[] cards)
+        {
+            Track(cards);
+            if(refreshRemaining==0)return;
+            int count=misses==0?visible.Count(id=>!String.IsNullOrEmpty(id)):0;
+            if(--refreshRemaining>0 && count<2)return;
+            refreshRemaining=0;
+            feedback=count>=2?"已识别 "+count+" 张":"未识别到卡牌";
+            feedbackUntil=clock.ElapsedMilliseconds+1800;
+        }
+        private void ShowTile(int index,Bitmap tile,Point local)
+        {
+            if(index==labels.Count)labels.Add(new PassiveLabel());
+            labels[index].Present(tile,new Point(bounds.Left+local.X,bounds.Top+local.Y));
+        }
+        private static int Target(IntPtr window,out Rectangle area)
+        {
+            area=Rectangle.Empty;
+            if(window==IntPtr.Zero || IsIconic(window))return 0;
+            var cls=new StringBuilder(96);GetClassName(window,cls,cls.Capacity);
+            int type=cls.ToString()=="RCLIENT"?1:cls.ToString()=="RiotWindowClass"?2:0;
+            if(type==0)return 0;
+            int pid;GetWindowThreadProcessId(window,out pid);
+            using(var proc=Process.GetProcessById(pid)){
+                string name=proc.ProcessName;
+                if(type==1 && !string.Equals(name,"LeagueClientUx",StringComparison.OrdinalIgnoreCase))return 0;
+                if(type==2 && !string.Equals(name,"League of Legends",StringComparison.OrdinalIgnoreCase))return 0;
+            }
+            NativeRect rc;
+            var origin=Point.Empty;
+            if(!GetClientRect(window,out rc)||!ClientToScreen(window,ref origin))return 0;
+            if(rc.Right<720 || rc.Bottom<480 || rc.Right>10000 || rc.Bottom>6000)return 0;
+            area=new Rectangle(origin,new Size(rc.Right,rc.Bottom));
+            return type;
+        }
+        private void Tick(object sender,EventArgs args)
+        {
+            try { Inspect(); }
+            catch(Exception ex) {
+                epoch++;HideAll();ClearLabels();Program.SmokeLog("Overlay: "+ex.GetType().Name);
+                Status("窗口暂时不可用，等待重新识别");
+            }
+        }
+        private void Inspect()
+        {
+            if(disposed)return;
+            if(!scanning && queuedData!=null)UpdateData(queuedData);
+            if(game!=IntPtr.Zero && !IsWindow(game)) EndGame();
+            if(!opt.enabled || (!opt.panel && !opt.cards && !opt.bench)){
+                if(game==IntPtr.Zero)timer.Stop();
+                return;
+            }
+            long now=clock.ElapsedMilliseconds;
+            IntPtr handle=GetForegroundWindow();
+            Rectangle area;
+            int mode=Target(handle,out area);
+            if(mode==1 && game!=IntPtr.Zero)mode=0;
+            if (mode==0) {
+                if(foreground!=IntPtr.Zero){epoch++;foreground=IntPtr.Zero;ClearLabels();HideAll();}
+                timer.Interval=480;
+                return;
+            }
+            timer.Interval=mode==2?125:240;
+            if(mode!=kind || foreground!=handle || bounds!=area){
+                epoch++;HideAll();ClearLabels();nextScan=0;nextHud=0;
+                foreground=handle;bounds=area;kind=mode;
+                if(game!=IntPtr.Zero && mode==2 && game!=handle)EndGame();
+                if(mode==2 && game==IntPtr.Zero){
+                    game=handle;hudConfirmed=false;
+                    if(!manual && (!inLobby || now-lastLobby>300000)) current=null;
+                    inLobby=false;
+                    Status(current==null?"正在识别本局英雄":("已进入游戏 · "+data.Hero(current)["name"]));
+                }
+            }
+            if(mode==2)Hover(now);
+            if(feedbackUntil>0 && now>=feedbackUntil)CancelRefresh();
+            PaintLabels();
+            if(scanning || now<nextScan)return;
+            // The player may have traded champions in the final seconds of draft.
+            bool hud=mode==2 && !manual && !hudConfirmed && now>=nextHud;
+            if(mode==2 && !opt.cards && !hud)return;
+            if(hud)nextHud=now+3500;
+            nextScan=now+(mode==1?(seated==null?1250:480):(refreshRemaining>0?180:visible.Length>0?240:480));
+            Scan(handle,area,mode,hud,epoch,opt.cards);
+        }
+        [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr h);
+        private void EndGame()
+        {
+            recovery.Reset();
+            epoch++;opt.held=new string[0];opt.candidates=new string[0];opt.stage=0;opt.manual=false;
+            game=IntPtr.Zero;manual=false;current=null;inLobby=false;hudConfirmed=false;
+            ClearLabels();HideAll();Status("本局结束，等待下一局",null,true);
+        }
+        private void Hover(long now)
+        {
+            if(!opt.panel || refreshRemaining>0){expanded=false;return;}
+            var mouse=Cursor.Position;mouse.Offset(-bounds.X,-bounds.Y);
+            float s=LabelLayout.Scale(bounds.Size);
+            var hotspot=new Rectangle(LabelLayout.Corner(bounds.Size,s),new Size((int)(s*50),(int)(s*50)));
+            int width=current==null?304:OverlayArt.Width,height=current==null?84:OverlayArt.PanelHeight(opt);
+            var wide=new Rectangle(LabelLayout.PanelAt(bounds.Size,s,(int)(s*width)),new Size((int)(s*width),(int)(s*height)));
+            if(hotspot.Contains(mouse) || (expanded && wide.Contains(mouse))){
+                if(!expanded && opt.cards)recovery.Trigger(now,false);
+                expanded=true;exitAt=now+1000;
+            }
+            else if(now>exitAt)expanded=false;
+        }
+        // Copy only explicitly selected visible rectangles. Drop partial captures if focus changes.
+        private static Bitmap Crop(IntPtr window,Rectangle area,Rectangle local)
+        {
+            if(GetForegroundWindow()!=window || !new Rectangle(Point.Empty,area.Size).Contains(local))
+                throw new OperationCanceledException();
+            Point p=new Point(area.X+local.X,area.Y+local.Y);
+            var b=new Bitmap(local.Width,local.Height,PixelFormat.Format32bppArgb);
+            try {
+                using(var g=Graphics.FromImage(b))g.CopyFromScreen(p,Point.Empty,b.Size,CopyPixelOperation.SourceCopy);
+                if(GetForegroundWindow()!=window)throw new OperationCanceledException();
+                return b;
+            } catch { b.Dispose();throw; }
+        }
+        private LobbyResult ReadLobby(IntPtr window,Rectangle area)
+        {
+            if(lobby==null)lobby=new LobbyReader(Program.SiteDirectory);
+            var rects=LobbyReader.Areas(area.Size);
+            var crops=new Bitmap[rects.Length];
+            try {
+                crops[0]=Crop(window,area,rects[0]);crops[2]=Crop(window,area,rects[2]);
+                int mask=lobby.Probe(crops[0],crops[2],area.Size);
+                if(mask==0)return new LobbyResult();
+                if((mask&1)!=0)crops[1]=Crop(window,area,rects[1]);
+                if((mask&2)!=0)crops[3]=Crop(window,area,rects[3]);
+                return lobby.Read(crops,area.Size);
+            } finally {foreach(var image in crops)if(image!=null)image.Dispose();}
+        }
+        private async void Scan(IntPtr window,Rectangle area,int mode,bool hud,int token,bool cards)
+        {
+            scanning=true;
+            bool refresh=refreshRemaining>0;
+            string[] held=opt.held??new string[0];
+            bool verify=mode==2 && cards && data.IconsCurrent && current!=null && held.Length<6;
+            string[] toCheck=verify && !refresh?heldTracker.Due(clock.ElapsedMilliseconds):new string[0];
+            var pending=verify && !heldTracker.Pending ? recovery.Due(clock.ElapsedMilliseconds) : new string[0][];
+            int generation=recovery.Generation;
+            var recovered=new string[pending.Length];
+            // Snapshot the immutable references for this job. The UI thread discards
+            // results from an old game, manual correction, focus change or rescan.
+            string[] beforeIds=baselineIds;
+            byte[] before=baselinePixels;
+            try {
+                LobbyResult found=null;
+                string hudHero=null;
+                string match=null;
+                string[] offer=new string[0];
+                await Task.Run(()=>{
+                    if(mode==1){found=ReadLobby(window,area);return;}
+                    if(hud){
+                        if(lobby==null)lobby=new LobbyReader(Program.SiteDirectory);
+                        using(var crop=Crop(window,area,LobbyReader.HudArea(area.Size))) hudHero=lobby.ReadHud(crop,area.Size);
+                    }
+                    if(cards){
+                        if(reader==null)reader=new CardReader(names);
+                        if(refresh)reader.ForgetOffer();
+                        using(var band=Crop(window,area,CardReader.Band(area.Size)))offer=reader.Read(band,area.Size);
+                        if(verify && offer.Length>0 && (beforeIds==null || !beforeIds.SequenceEqual(offer))){
+                            beforeIds=(string[])offer.Clone();before=null;
+                            if(offer.Length>=3 && offer.All(id=>!String.IsNullOrEmpty(id)) && !offer.Any(held.Contains)){
+                                // One temporary HUD reference per distinct complete offer.
+                                // Do not compare after the offer changes or the window moves.
+                                try {
+                                    using(var crop=Crop(window,area,HeldIconReader.Area(area.Size)))
+                                        before=HeldIconReader.Baseline(crop,area.Size);
+                                } catch(OperationCanceledException){ throw; }
+                                  catch(Exception ex){ Program.SmokeLog("HUD reference: "+ex.GetType().Name); }
+                            }
+                        }
+                        if((toCheck.Length>0 && offer.Length==0) || pending.Length>0){
+                            try{
+                                if(heldReader==null)heldReader=new HeldIconReader(Program.SiteDirectory);
+                                using(var crop=Crop(window,area,HeldIconReader.Area(area.Size))){
+                                    if(toCheck.Length>0 && offer.Length==0)
+                                        match=before!=null && beforeIds!=null && beforeIds.SequenceEqual(toCheck)
+                                            ?heldReader.MatchNew(crop,area.Size,toCheck,held,before)
+                                            :heldReader.Match(crop,area.Size,toCheck);
+                                    for(int i=0;i<pending.Length;i++){
+                                        var group=pending[i];
+                                        if(!offer.Any(group.Contains))
+                                            recovered[i]=heldReader.MatchPending(crop,area.Size,group,held);
+                                    }
+                                }
+                            } catch(OperationCanceledException){ throw; }
+                              catch(Exception ex){ Program.SmokeLog("Held icons: "+ex.GetType().Name); }
+                        }
+                    }
+                });
+                if(disposed || token!=epoch || !opt.enabled || GetForegroundWindow()!=window)return;
+                if(mode==1) {
+                    if(found==null || !found.Active) {
+                        seated=null;benchKey=null;candidateHero=null;confirmed=0;
+                        if(inLobby && clock.ElapsedMilliseconds-lastLobby>90000){inLobby=false;if(!manual)current=null;}
+                        Status("等待进入选人界面");
+                    } else {
+                        if(!inLobby) {
+                            inLobby=true;
+                            if(!manual)current=null;
+                            Status("已进入选人界面",null,!manual);
+                        }
+                        lastLobby=clock.ElapsedMilliseconds;
+                        seated=found;benchKey=string.Join(",",found.Bench)+"/"+string.Join(";",found.Slots.Select(r=>r.ToString()));
+                        ConfirmHero(found.Hero);
+                        Status("备战席已识别 "+found.Bench.Count(id=>data.Hero(id)!=null)+" 位"+(current!=null?" · "+data.Hero(current)["name"]:" · 等待确认英雄"));
+                    }
+                } else {
+                    if(hud && !manual){ ConfirmHero(hudHero);if(candidateHero!=null)nextHud=clock.ElapsedMilliseconds+300; }
+                    if(cards && opt.cards){
+                        string[] oldSlots=visible;
+                        AcceptOffer(offer);
+                        if(current!=null && misses==0 && !oldSlots.SequenceEqual(visible) && LastOffer!=null)
+                            LastOffer(current,visible.Where(id=>!String.IsNullOrEmpty(id)).ToArray(),opt.sessionRevision);
+                        if(verify && current==opt.hero){
+                            baselineIds=beforeIds;baselinePixels=before;
+                            long now=clock.ElapsedMilliseconds;
+                            heldTracker.Observe(visible,misses,now,opt.held);
+                            recovery.Observe(visible,misses,opt.held,now);
+                            if(toCheck.Length>0 && offer.Length==0){
+                                string picked=heldTracker.Verify(match,now);
+                                if(picked!=null)RecordHeld(new[]{picked},now);
+                            }
+                            if(pending.Length>0 && generation==recovery.Generation)
+                                RecordHeld(recovery.Verify(pending,recovered,now),now);
+                            if(misses>=2 && !heldTracker.Pending){baselineIds=null;baselinePixels=null;}
+                        }
+                    }
+                    if(current==null)Status("等待识别英雄，或在主窗口手动切换");
+                    else if(reader!=null && !string.IsNullOrEmpty(reader.Status) && reader.Status.Contains("安装"))Status(reader.Status);
+                    else Status(data.Hero(current)["name"]+" · "+(visible.Any(id=>!string.IsNullOrEmpty(id))?"正在标注选牌":"对局中"));
+                }
+                PaintLabels();
+            }
+            catch(Exception ex){
+                if(disposed || token!=epoch)return;
+                ClearLabels();HideAll();nextScan=clock.ElapsedMilliseconds+1800;
+                if(!(ex is OperationCanceledException))Status("未读到有效画面，请使用无边框或窗口模式");
+                Program.SmokeLog("Reader: "+ex.GetType().Name);
+            }
+            finally {scanning=false;}
+        }
+        private void RecordHeld(string[] found,long now)
+        {
+            var ids=opt.held??new string[0];
+            if(found.Length==0 || ids.Length>=6 || current==null)return;
+            var added=found.Distinct().Where(id=>data.Augments.ContainsKey(id) &&
+                !ids.Contains(id) && !recovery.Blocked(id)).Take(6-ids.Length).ToArray();
+            if(added.Length==0)return;
+            opt.held=ids.Concat(added).ToArray();
+            recovery.Sync(ids,opt.held);
+            lastRendered=null;feedback=added.Length==1?"已拿 · "+data.Aug(added[0]):"已补记 "+added.Length+" 张";feedbackUntil=now+2300;
+            if(HeldConfirmed!=null)HeldConfirmed(current,added,opt.sessionRevision);
+        }
+        private void ConfirmHero(string hero)
+        {
+            if(manual)return;
+            if(data.Hero(hero)==null){confirmed=0;candidateHero=null;return;}
+            if(candidateHero!=hero){candidateHero=hero;confirmed=1;return;}
+            if(++confirmed<2)return;
+            if(kind==2)hudConfirmed=true;
+            if(current==hero)return;
+            ClearHeldCheck();current=hero;lastRendered=null;
+            Status("已识别 "+data.Hero(hero)["name"],hero);
+        }
+        private void Track(string[] cards)
+        {
+            // A disappearing offer may have been minimized, never infer a selection from it.
+            if(cards==null || cards.Length<3 || cards.Length>4 || cards.Count(id=>!string.IsNullOrEmpty(id))<2){
+                prior=new string[0];
+                if(++misses>=2)visible=new string[0];
+                return;
+            }
+            misses=0;
+            var next=new string[cards.Length];
+            for(int i=0;i<cards.Length;i++){
+                if(string.IsNullOrEmpty(cards[i]))continue;
+                if((prior.Length==cards.Length && prior[i]==cards[i]) ||
+                   (visible.Length==cards.Length && visible[i]==cards[i])) next[i]=cards[i];
+            }
+            prior=(string[])cards.Clone();visible=next;
+        }
+        private void PaintLabels()
+        {
+            string key=kind+"|"+current+"|"+expanded+"|"+benchKey+"|"+feedback+"|"+(misses>0?"hidden":string.Join(",",visible));
+            if(lastRendered==key)return;
+            int n=0;
+            float s=LabelLayout.Scale(bounds.Size);
+            if(kind==1 && opt.bench && seated!=null){
+                for(int i=0;i<Math.Min(seated.Slots.Length,seated.Bench.Length);i++){
+                    string id=seated.Bench[i];if(data.Hero(id)==null)continue;
+                    var slot=seated.Slots[i];
+                    float ratio=seated.Cards?s:Math.Max(.58f,Math.Min(2f,slot.Width/74f));
+                    using(var badge=art.Bench(id,seated.Cards,ratio))
+                        ShowTile(n++,badge,LabelLayout.AtSlot(slot,bounds.Size,badge.Size,seated.Cards));
+                }
+            }
+            if(kind==2 && opt.cards && current!=null && misses==0 && visible.Length>=3){
+                var points=CardReader.Anchors(bounds.Size,visible.Length);
+                for(int i=0;i<visible.Length;i++){
+                    if(string.IsNullOrEmpty(visible[i]))continue;
+                    using(var badge=art.Badge(current,visible[i],opt,s))
+                        ShowTile(n++,badge,LabelLayout.AtCard(points[i],bounds.Size,badge.Size));
+                }
+            }
+            if(kind==2 && opt.panel) {
+                using(var panel=expanded?art.Panel(current,opt,s):art.Dock(current,s,feedback))
+                    ShowTile(n++,panel,expanded?LabelLayout.PanelAt(bounds.Size,s,panel.Width):LabelLayout.DockAt(bounds.Size,s,panel.Width));
+            }
+            if(kind==2 && opt.panel && opt.cards && expanded && current!=null){
+                if(rescanButton==null){
+                    rescanButton=new RescanButton();
+                    rescanButton.Click+=RequestRescan;
+                }
+                Point location=LabelLayout.RescanAt(bounds.Size,s).Location;
+                location.Offset(bounds.Location);
+                using(var button=OverlayArt.RescanTile(s))rescanButton.Present(button,location);
+            } else HideRescan();
+            HideAll(n);lastRendered=key;
+        }
+    }
+}

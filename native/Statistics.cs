@@ -87,6 +87,9 @@ namespace Tide
                     || !publicDate.Equals(data["publicDate"]) || !IsBatchNumber(data, "build", build)
                     || !IsBatchNumber(data, "publicSeq", publicSeq))
                     throw new InvalidDataException("数据日期或版本与清单不匹配。");
+                object matches;
+                if (!data.TryGetValue("matches",out matches) || !(matches is int) || (int)matches<=0)
+                    throw new InvalidDataException("统计总场次无效。");
                 var heroes = Records(data["heroes"]);
                 var augs = Records(data["augments"]);
                 var items = Records(data["items"]);
@@ -340,6 +343,31 @@ namespace Tide
             }
         }
 
+        private static async Task<Manifest[]> CheckFeeds(string[] feeds,CancellationToken cancel)
+        {
+            if(feeds.Length==1)return new[]{await ReadManifest(feeds[0],cancel).ConfigureAwait(false)};
+            // Both official GitHub paths have independent caches. When they agree,
+            // a stalled CDN shouldn't hold up the update for the entire timeout.
+            using(var fallback=CancellationTokenSource.CreateLinkedTokenSource(cancel))
+            {
+                var primary=ReadManifest(feeds[0],cancel);
+                var mirror=ReadManifest(feeds[1],fallback.Token);
+                var alternate=ReadManifest(feeds[2],cancel);
+                var raw=await Task.WhenAll(primary,alternate).ConfigureAwait(false);
+                if(raw[0]!=null && raw[1]!=null && raw[0].sha256==raw[1].sha256 &&
+                   raw[0].CompareTo(raw[1])==0 && !mirror.IsCompleted)
+                {
+                    await Task.WhenAny(mirror,Task.Delay(350,cancel)).ConfigureAwait(false);
+                    cancel.ThrowIfCancellationRequested();
+                    if(!mirror.IsCompleted) {
+                        fallback.Cancel();
+                        return new[]{raw[0],null,raw[1]};
+                    }
+                }
+                return new[]{raw[0],await mirror.ConfigureAwait(false),raw[1]};
+            }
+        }
+
         private static async Task<byte[]> ReadSnapshot(string[] feeds, int best, Manifest incoming, CancellationToken cancel)
         {
             for (int attempt = 0; attempt < feeds.Length; attempt++)
@@ -367,8 +395,7 @@ namespace Tide
             if (Source.Length == 0) return false;
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             string[] feeds = Feeds();
-            var checks = Array.ConvertAll(feeds, feed => ReadManifest(feed, cancel));
-            Manifest[] manifests = await Task.WhenAll(checks).ConfigureAwait(false);
+            Manifest[] manifests = await CheckFeeds(feeds,cancel).ConfigureAwait(false);
             int best = 0;
             for (int i = 1; i < manifests.Length; i++)
                 if (manifests[i] != null && (manifests[best] == null || manifests[i].CompareTo(manifests[best]) > 0))

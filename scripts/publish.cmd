@@ -1,8 +1,8 @@
 @echo off
 setlocal
-pushd "%~dp0"
+pushd "%~dp0.." || exit /b 1
 set "TIDE_BUILD_BATCH=1"
-call build.cmd
+call scripts\build.cmd
 if errorlevel 1 goto failed
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\sign.ps1
 if errorlevel 1 goto failed

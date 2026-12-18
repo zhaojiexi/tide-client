@@ -1,60 +1,49 @@
 # 潮汐海斗
 
-[下载 Windows x64 客户端](https://github.com/zhaojiexi/tide-client/releases/latest/download/TideMayhem-win-x64.exe) · [版本说明与校验值](https://github.com/zhaojiexi/tide-client/releases/latest)
+Windows 海克斯大乱斗统计助手。选一个英雄，就能查各轮海克斯胜率、双符文搭配、出装和技能加点。
 
-潮汐海斗是 Windows 10/11 x64 上的独立海克斯大乱斗统计工具。可查看各英雄的海克斯胜率和场次、分轮次比较三张候选卡，并根据已拿的海克斯查询组合表现。选牌和补记由玩家手动操作。
+[下载已发布的 Windows x64 客户端](https://github.com/zhaojiexi/tide-client/releases/latest/download/TideMayhem-win-x64.exe) · [查看发布记录](https://github.com/zhaojiexi/tide-client/releases) · [查看统计数据](https://github.com/zhaojiexi/tide-data)
 
-本仓库 [tide-client](https://github.com/zhaojiexi/tide-client) 公开客户端源码和构建脚本。配套的 [tide-data](https://github.com/zhaojiexi/tide-data) 独立维护统计数据，每四小时检查一次上游更新。更新统计数据无需重新构建 EXE。
+下图来自 0.1.5 客户端的离线自检。下载前请核对发布页版本，主分支可能包含尚未发布的功能。
 
-## 客户端升级
+![潮汐海斗主界面，示例为亚索的分轮胜率、组合、统计日期与更新入口](docs/screenshots/client.png)
 
-首次使用请把 EXE 放在自己有写入权限的文件夹中运行。0.1.1 及以前的用户需先手动下载一次新版，退出旧客户端，打开新版即可。首次发布的 EXE 没有 Windows Authenticode 证书。请使用本项目发布页核对文件名和 SHA-256。
+## 打开和更新
 
-从 0.1.2 开始，启动时会检查 GitHub Releases 的正式版本。看到「有新版本」后，可选择「稍后更新」或「更新并重启」。客户端先校验更新清单的项目 RSA 签名、程序长度、SHA-256 和版本，再在原位置替换程序。若新版启动失败并退出，更新助手会尝试还原旧版。启动检查和手动检查都在右上角「数据与设置」，可单独关闭程序检查。程序更新地址固定，修改统计仓库不会改变程序的下载地址。
+双击下载的 EXE 即可使用。建议放在有写入权限的文件夹中，方便程序更新。需要 Windows 10/11 x64、.NET Framework 4.8 和 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
 
-收藏、筛选偏好、统计缓存和更新设置会保留。本局已拿和候选符文在重启后清空，建议打完一局再更新。版本检查失败时可继续使用当前程序，稍后重试或从发布页手动下载。
+- **更新统计**　首页显示统计截止日、上游生成时间和本机上次成功检查的时间。点「检查数据更新」即可检查并加载新数据。关闭「启动时检查数据更新」后仍可手动检查。网络不可用时可继续使用本地统计。
+- **更新客户端**　默认启动时后台检查 [GitHub Releases](https://github.com/zhaojiexi/tide-client/releases)。发现正式新版后选择「更新并重启」，程序会校验项目签名、版本、文件长度和 SHA-256。新版启动失败并退出时，更新助手会尝试还原。重启会清空本局记录，建议在对局结束后操作。
+- **开机启动**　右上角齿轮 →「数据与设置」→「开机自动启动」。默认关闭。开启后会在当前用户的 Windows 启动文件夹创建快捷方式，取消勾选即可移除。移动 EXE 后请重新开关一次。重复打开客户端会唤回已有窗口。
+- **数据来源**　统计来自 [ARAMKit](https://aramkit.cn/zh-CN)。[tide-data](https://github.com/zhaojiexi/tide-data) 每 4 小时检查一次上游，统计截止日可能早于数据生成日期。客户端优先读取本地数据，再对比 GitHub Raw 和 jsDelivr 的清单，仅在有更新时下载正文。数据仓库和程序发布地址相互独立。
 
-## 从源码构建
+## 查询和对比
 
-1. 在 `VERSION` 写入三段版本号，例如 `0.1.2`，保存文件。
-2. 双击 `build.cmd`。编译器使用 Windows 的 .NET Framework 4.8，WebView2 SDK 已放在 `vendor` 中，编译可以离线进行。
-3. 构建成功后自动打开客户端并关闭命令窗口。输入和程序都没变时，双击会直接切回已打开的窗口。需要重新构建时，脚本会先编译成功，再正常关闭同一路径的旧窗口、替换程序并重新打开。首次使用这个脚本时会重新构建一次。重启会清空本局选择，建议在对局结束后重建。
+1. 点「切换英雄」，输入中文名、称号、英文名或拼音首字母。可以查看综合数据，也可以切换到第 1 至 4 轮。
+2. 点击符文名称查看各轮统计，点加号把三张候选放到一起比较。添加「已拿符文」后可查相关组合。搭配胜率采用上游实际收录的全阶段组合记录，缺失时保留单卡数据。
+3. 「出装加点」可查看常出装备、核心三件套、鞋子和技能加点。悬停小窗最多显示 4 双至少有 1 万场记录的鞋子，按胜率降序排列，胜率相同时优先显示场次更多的鞋子。
 
-日常使用可以直接打开 `bin\潮汐海斗.exe`。本地构建无需发布密钥或 GitHub 登录。失败时窗口保留错误信息，日志位于 `bin\build.log`。运行 `bin\潮汐海斗.exe --smoke-test` 可在独立的 `smoke-profile` 目录生成启动日志和截图。正式版设置和缓存保存在 `%LOCALAPPDATA%\TideMayhem`。
+## 局内浮窗
 
-## 维护者发布正式版
+点击「局内浮窗」可以在游戏外预览备战席、三选一和右上角小窗。下图均为客户端模拟画面。按 Esc 可退出预览。
 
-在原发布电脑和 Windows 账户下，提升 `VERSION`、更新 `RELEASE-NOTES.md`，提交并推送到本仓库的 `main`。安装 Python 3.10+ 和 Git，确认已登录对应的 GitHub 账号，双击 `publish.cmd`。脚本构建程序并签署更新清单，核对本地和远程提交后上传草稿。三份附件的长度和 SHA-256 全部一致才发布为正式版。如上传中断，可直接用原有构建产物运行 `python scripts/release.py --notes-file RELEASE-NOTES.md --publish` 续传。
+| 三选一胜率与场次 | 右上角悬停小窗和本局已拿符文 |
+| --- | --- |
+| ![三张候选卡的独立胜率标签](docs/screenshots/cards.png) | ![亚索出装、加点、重新识别和已拿记录](docs/screenshots/panel.png) |
 
-签名公钥在 `native/update-key.xml`。私钥由 Windows 当前用户的 DPAPI 加密，仅保存在发布机的 `%LOCALAPPDATA%\TideMayhemPublisher\signing-key.dpapi`。请保留原用户配置和加密备份，不要把私钥提交到仓库。更换发布机或丢失密钥时，需要先解决签名密钥迁移问题。已发布的客户端不会信任一份全新的公钥。
+- 实战识别默认开启，可在「局内浮窗」关闭。推荐使用窗口或无边框模式，中文标题识别需要 Windows 简体中文 OCR。选人时标注备战席，进游戏后再次核对英雄。识别有误时可手动锁定英雄。
+- 悬停右上角头像展开小窗，移开约一秒后收起。「重新识别」会重读候选卡并核对漏记的符文。有组合统计时，候选卡旁额外显示匹配场次最多的一条搭配记录。
+- 收起选牌面板不会直接记牌。客户端短暂核对图标变化，连续两次匹配同一张才记入。发现下一组完整候选、展开小窗或点击「重新识别」时，会对未确认的历史候选做短时复核。重开有重叠的候选组会撤销旧组的待核对记录。
+- 每局最多记录 6 张。可从「已拿符文 → 添加 → 上次候选」补记，也能点击已拿图标移除。本局手动移除的符文不会被自动补回。切出游戏保留记录，对局窗口关闭或点击「重置本局」后清空。
+- 识别只处理前台游戏或选人窗口的局部画面，短暂保留的灰度图只用于本机核对。实战画面不会写盘或上传。程序不读游戏内存，不注入，也不替玩家选牌。缩放、遮挡、相似图标和版本差异可能导致漏记。测试使用合成画面，尚未验证实战准确率。
 
-## 维护入口
+[Riot 开发者政策](https://developer.riotgames.com/docs/lol#game-policy) 禁止产品展示海克斯胜率。实战使用存在账号风险，建议仅使用预览。
 
-| 要修改的内容 | 文件 |
-|---|---|
-| 客户端版本 | `VERSION` |
-| 页面、布局、图标、交互 | `www/index.html`、`www/style.css`、`www/mark.svg`、`www/app.js` |
-| 窗口、资源加载、统计更新 | `native/Program.cs`、`native/MainWindow.cs`、`native/Statistics.cs` |
-| EXE 图标和横幅 | `app.ico`、`assets/sky.png` |
-| 内置数据 | `data/manifest.json` 和 `data/stats.json` |
-| 重新打包 | `build.cmd`、`build.ps1` |
+## 本地维护
 
-## 统计更新
+- 双击 `scripts/build.cmd` 可在项目根目录生成并打开 `潮汐海斗.exe`。用 PowerShell 运行 `scripts/build.ps1 -Desktop` 只生成根目录 EXE。省略 `-Desktop` 时输出到 `bin`。正式发布使用 `scripts/publish.cmd`，需要原发布者的本机签名密钥。源码提交不会触发 EXE 发布。
+- 主界面位于 `www`，窗口和数据更新由 `native/MainWindow.cs`、`native/Statistics.cs` 管理。浮窗识别与复核见 `native/GameOverlay.cs`、`native/HeldIconReader.cs`、`native/RecoveryHistory.cs`。
+- `data` 下的清单与统计正文须成对更新。新包缺少召唤师技能或出门装时，仅在同一游戏版本使用内置补充数据，浮窗单独显示日期。用 Python 和 Pillow 运行 `scripts/assets.py`、`scripts/overlay_atlas.py` 和 `scripts/lobby_templates.py` 更新素材。
+- 客户端沿用已有的 `%LOCALAPPDATA%\TideMayhemPreview` 配置。没有该目录时使用 `%LOCALAPPDATA%\TideMayhem`。运行 `--smoke-test` 使用独立的 `smoke-profile`，导出界面截图并在模拟目录验证启动开关。可运行 `tests/recovery-history.ps1` 和 `tests/held-recognition.ps1` 进行离线测试。
 
-首次打开时，客户端先显示内置统计，随后自动检查 [zhaojiexi/tide-data](https://github.com/zhaojiexi/tide-data)。已保存的仓库地址优先。右上角「数据与设置」可关闭启动检查，也可清空地址并保存，之后每次启动都会离线使用内置统计。要恢复默认更新，填入 `https://github.com/zhaojiexi/tide-data` 并保存。
-
-针对公开 GitHub 仓库，客户端在启动检查或手动检查时并行读取 GitHub Raw 的两个分支地址和 jsDelivr 的清单，优先采用较新的批次。三个地址都指向同一仓库的 `main` 分支，缓存刷新时间可能不同。仅在发现新数据时下载统计正文，下载失败或校验不通过时再尝试其他地址。通过文件长度、SHA-256、版本和统计结构校验后才启用新包。网络不可用时可继续查看本地数据。
-
-自建数据源也支持 GitLab 和极狐 GitLab 公开项目。请填写仓库首页，`main` 分支的 `data` 目录下应包含本项目格式的 `manifest.json` 和 `stats.json`，覆盖单符文、轮次、双符文、出装与加点统计。
-
-要把最新统计一起打入新版 EXE，将数据项目的 `data` 文件夹中两个 JSON 一起复制到本项目的 `data`，再运行 `build.cmd`。打包会核对长度和 SHA-256。新添英雄或符文时，安装 Python 和 Pillow 后可运行 `python scripts/assets.py` 补齐缺图，再重新打包。已有图片保留，`--refresh` 可重新生成全部图标。
-
-## 用法
-
-切换英雄可用中文名、称号、英文名或拼音首字母搜索。选「综合」或指定轮次，点排行右侧加号比较最多三张。点「选它」记录本局符文，已指定第一至三轮时自动前进一轮。单独添加已拿符文可供中途补记。选「重置本局」会清空候选、已拿和轮次。各轮缺数据时显示综合记录，搭配数据按全阶段统计。
-
-## 来源
-
-对局统计、英雄名单、中文名称、海克斯稀有度与装备分类均来自 [ARAMKit](https://aramkit.cn/zh-CN)，按游戏版本整理。[使用条款](https://aramkit.cn/zh-CN/terms) 中列出了数据引用要求。游戏图标来自腾讯公开游戏素材，权利归原权利人所有，详见 `assets/NOTICE.txt`。横幅为本项目生成的原创场景。客户端代码和版本由本项目维护。
-
-`vendor/webview2.nupkg` 来自 [Microsoft.Web.WebView2 1.0.4402.50](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4402.50)，构建时校验 SDK 文件并随程序打入 LICENSE 和 NOTICE。缺少运行时的电脑可安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
+程序为独立第三方项目。游戏图标归 Riot Games、腾讯及原权利人所有，见 [素材说明](assets/NOTICE.txt)。浮窗交互参考 AramHex，许可见 [AramHex 许可](LICENSES/AramHex.txt)。[WebView2 SDK](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4402.50) 随程序包含 LICENSE 和 NOTICE。

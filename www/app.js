@@ -12,9 +12,17 @@ const state = {
   autoClientUpdate: localStorage.getItem('autoClientUpdate') !== 'false',
   itemSort: 'games', pairSort: 'games', buildStyle:'', buildPage:'routes'
 };
-const settings = { version: '0.1.2', source: '', status: 'ready', message: '' };
+const settings = { version: '…', source: '', status: bridge?'starting':'ready' };
 const client = { status:'idle', latest:'', message:'' };
+const startupOption = { enabled:false, available:false, pending:false, message:'' };
 let startupCheckHandled = false;
+const overlay = { enabled:!!bridge && localStorage.getItem('overlayEnabled')!=='false', bench:true, panel:true, cards:true, opacity:1, manual:false };
+let overlayStatus = overlay.enabled?'等待英雄联盟窗口进入前台':'实战识别已关闭';
+let inSession = false;
+let sessionRevision = 0;
+let gameRevision = 0;
+let reloadPending = false;
+let lastOffer = [];
 const labels = { all:'全部', prismatic:'棱彩', gold:'金色', silver:'银色' };
 const rounds = ['综合','第一轮','第二轮','第三轮','第四轮'];
 let data;
@@ -23,6 +31,9 @@ let toastTimer;
 let liveMessage = '';
 
 const symbols = {
+  overlay:'M3 4h18v16H3zM13 7h5v5h-5zM6 16h5',
+  lobby:'M3 6h5v5H3zM10 6h5v5h-5zM17 6h4v5h-4zM4 16h16M7 19h10',
+  cards:'M2 6h5v12H2zM10 4h4v16h-4zM17 6h5v12h-5z',
   rank:'M4 20V9h4v11zm7 0V4h4v16zm7 0v-7h3v7z',
   layers:'M12 3 2 8l10 5 10-5z M2 12l10 5 10-5M2 16l10 5 10-5',
   link:'M10 13a5 5 0 0 0 7 .3l3-3a5 5 0 0 0-7-7l-1.7 1.6 M14 11a5 5 0 0 0-7-.3l-3 3a5 5 0 0 0 7 7l1.7-1.6',
@@ -92,8 +103,30 @@ function topBar() {
     <nav>${links.map(([id,glyph,name])=>`<button class="${state.page===id?'active':''}" ${action('page',id)}>${icon(glyph)}${name}</button>`).join('')}</nav>
     <div class="spacer"></div>
     <button id="client-badge" class="client-badge" ${action('client-review')} hidden>${icon('download',15)}<span></span></button>
-    <button class="data-status" ${action('settings')}><i></i>${escapeText(data.patch)}<span>·</span>数据 ${escapeText(data.date.slice(5).replace('-','/'))}</button>
+    <button id="overlay-launch" class="overlay-launch" aria-haspopup="dialog" ${action('overlay')}>${icon('overlay',17)}局内浮窗<i ${overlay.enabled?'':'hidden'}></i></button>
+    <button class="data-status" ${action('settings')}><i></i>${escapeText(data.patch)}<span>·</span>全分段</button>
     ${iconBtn('settings','settings','数据与设置')}</div></header>`;
+}
+const beijingClock = new Intl.DateTimeFormat('zh-CN', {
+  timeZone:'Asia/Shanghai', year:'numeric', month:'2-digit', day:'2-digit',
+  hour:'2-digit', minute:'2-digit', hourCycle:'h23'
+});
+function beijingTime(ms) {
+  const date = new Date(Number(ms));
+  return ms>0 && Number.isFinite(date.getTime()) ? beijingClock.format(date).replaceAll('/','-') : '';
+}
+function dataTimes() {
+  const built = beijingTime(data.build);
+  return `<span>统计截至 <b>${escapeText(data.date)}</b></span>
+    <span>数据生成 <b>${built || '暂无时间'}</b>${built?'（北京时间）':''}</span>`;
+}
+function dataBar() {
+  return `<section class="data-bar" aria-label="统计数据更新">
+    <div class="data-times">${dataTimes()}</div>
+    <div class="data-feedback"><span id="home-status" role="status"></span><span class="last-checked" title="北京时间"></span></div>
+    <label class="checkline"><input type="checkbox" id="home-auto-update" ${state.autoUpdate?'checked':''}>启动时检查数据更新</label>
+    <button class="outline data-check" ${action('update')}>${icon('refresh',15)}<span>检查数据更新</span></button>
+  </section>`;
 }
 function banner() {
   const h = hero();
@@ -212,8 +245,8 @@ function pairsPanel(preview) {
     </div><div class="scroll">${pairRows(preview)}</div></section>`;
 }
 function pairGuide() {
-  return `<aside class="panel collection"><div class="panel-title"><h2>${icon('layers')}已拿符文</h2><button class="link" ${action('pick','held')}>添加${icon('plus',16)}</button></div>
-    ${state.held.length?state.held.map(id=>`<div class="tagged">${emblem(id)}${augName(id)}${iconBtn('unhold','close','移除',id)}</div>`).join(''):'<p>选择已拿符文，查看与它有配对记录的其他符文。</p>'}
+  return `<aside class="panel collection"><div class="panel-title"><h2>${icon('layers')}本局已拿符文</h2><button class="link" ${action('pick','held')}>添加${icon('plus',16)}</button></div>
+    ${state.held.length?state.held.map(id=>`<div class="tagged">${emblem(id)}${augName(id)}${iconBtn('unhold','close','移除',id)}</div>`).join(''):'<p>选牌后会尝试核对已拿图标。未识别到的符文可点「添加」补记，对局结束后自动清空。</p>'}
     <div class="note">${escapeText(hero().name)}共收录 ${hero().pairs.length} 对组合。组合统计覆盖全阶段，未收录的搭配不显示胜率。</div>
     <button class="outline" ${action('page','rank')}>返回三选一对比${icon('arrow',15)}</button>
   </aside>`;
@@ -263,8 +296,10 @@ function render(preserve=false) {
   const content = state.page==='build' ? builds() : `${sessionBar()}<div class="columns-main ${ranking?'':'for-pairs'}">
     ${ranking?`${rankPanel()}<aside class="scroll right-panel">${comparePanel()}${pairsPanel(true)}</aside>`:
      `${pairsPanel(false)}${pairGuide()}`}</div>`;
-  root.innerHTML = `${topBar()}<main class="wrap">${banner()}${content}</main>`;
+  root.innerHTML = `${topBar()}<main class="wrap">${banner()}${dataBar()}${content}</main>`;
   syncClientControls();
+  updateMessage();
+  sendOverlay();
   if (scroll && ranking) document.querySelector('#ranking-rows').scrollTop=scroll;
 }
 
@@ -286,11 +321,15 @@ function heroList(query) {
 }
 function pickerList(query) {
   const excluding = new Set([...state.held,...(pickerMode==='candidate'?state.candidates:[])]);
-  return Object.keys(hero().augments).filter(id=>!excluding.has(id)&&matchText(aug(id).name,query))
+  const recent=pickerMode==='held' && !query.trim()?lastOffer.filter(id=>!excluding.has(id)):[];
+  const suggested=recent.length?`<div class="recent-title">上次候选 · 点选补记</div>${recent.map(id=>
+    `<button class="picker-row recent" ${action('held',id)}>${emblem(id)}<span>${augName(id)}</span></button>`).join('')}<div class="recent-title">其他符文</div>`:'';
+  const rows=Object.keys(hero().augments).filter(id=>!excluding.has(id)&&!recent.includes(id)&&matchText(aug(id).name,query))
     .map(id=>statsFor(id,pickerMode==='held'?0:state.stage)).filter(Boolean)
     .sort((a,b)=>Number(a.fallback)-Number(b.fallback)||b.games-a.games)
     .map(row=>`<button class="picker-row" ${action(pickerMode,row.id)}>${emblem(row.id)}<span>${augName(row.id)}</span>
-    <small>${row.fallback?'综合 ':''}${pct(row.win)}</small></button>`).join('')||'<div class="empty">该英雄暂无匹配记录</div>';
+    <small>${row.fallback?'综合 ':''}${pct(row.win)}</small></button>`).join('');
+  return (suggested+rows)||'<div class="empty">该英雄暂无匹配记录</div>';
 }
 function details(id) {
   const stats = hero().augments[id];
@@ -330,10 +369,12 @@ function showSettings() {
         <button class="link" id="client-review" ${action('client-review')} hidden>查看更新${icon('right',14)}</button>
       </div>
       <label class="checkline"><input type="checkbox" id="auto-client-update" ${state.autoClientUpdate?'checked':''}>启动时检查客户端更新</label>
+      <label class="checkline"><input type="checkbox" id="startup-option" disabled>开机自动启动</label>
+      <p id="startup-status" role="status"></p>
     </div>
     <div class="data-card">
-      <div><strong>${escapeText(data.patch)} · 全分段</strong><p>统计截至 ${escapeText(data.date)} · ${count(data.matches)} 场</p></div>
-      <button id="check" class="outline" ${action('update')}>${icon('refresh',14)}检查数据更新</button>
+      <div><strong id="data-summary"></strong><div class="data-times"></div><small class="last-checked" title="北京时间"></small></div>
+      <button id="check" class="outline data-check" ${action('update')}>${icon('refresh',14)}<span>检查数据更新</span></button>
     </div>
     <p id="status-text" role="status"></p>
     <label class="checkline"><input type="checkbox" id="auto-update" ${state.autoUpdate?'checked':''}>启动时检查数据更新</label>
@@ -342,11 +383,36 @@ function showSettings() {
       <button class="primary" ${action('save-source')}>保存</button></div>
     <p>GitHub 公开仓库支持 jsDelivr 备用下载，也可填写 GitLab 或极狐 GitLab 的公开项目。清空地址后保存，即可离线使用内置数据。</p>
     <h3>数据与素材来源</h3>
-    <p>英雄、各轮符文、组合、出装与加点统计来自 ARAMKit（aramkit.cn），统计截至 ${escapeText(data.date)}。游戏图标取自腾讯公开游戏资料，权利归原权利人所有。</p>
+    <p>英雄、各轮符文、组合、出装与加点统计来自 ARAMKit（aramkit.cn）。游戏图标取自腾讯公开游戏资料，权利归原权利人所有。</p>
     <p>数据仅供非商业使用。</p>
     </div>`,'configuration');
   syncClientControls();
   updateMessage();
+  requestStartupOption('query');
+}
+function syncStartupOption() {
+  const box=modal.querySelector('#startup-option');
+  if (!box) return;
+  box.checked=startupOption.enabled;
+  box.disabled=startupOption.pending || !startupOption.available;
+  modal.querySelector('#startup-status').textContent=startupOption.message;
+}
+function requestStartupOption(value) {
+  if (!startupOption.pending) {
+    startupOption.pending=!!bridge;
+    startupOption.message=!bridge ? '仅 Windows 客户端支持此设置。' :
+      value==='query' ? '正在读取开机启动设置…' : '正在保存开机启动设置…';
+    bridge?.postMessage('startup-'+value);
+  }
+  syncStartupOption();
+}
+function receiveStartupOption(info) {
+  startupOption.pending=false;
+  startupOption.enabled=info.enabled===true;
+  startupOption.available=info.available===true;
+  startupOption.message=info.message || (!startupOption.available?'当前无法设置开机启动。':
+    startupOption.enabled?'登录 Windows 后将自动启动。':'');
+  syncStartupOption();
 }
 function clientBusy() {
   return ['checking','downloading','installing'].includes(client.status);
@@ -411,17 +477,112 @@ function receiveClient(info) {
   syncClientControls();
   if (wasInstalling && info.status==='error' && !modal.open) toast(client.message || '客户端更新失败，请在设置中重试');
 }
+function sendOverlay() {
+  if (!data || !bridge) return;
+  bridge.postMessage('overlay:'+JSON.stringify({
+    hero:state.hero, stage:state.stage, held:state.held, candidates:state.candidates,
+    ...overlay, sessionRevision, gameRevision
+  }));
+}
+function displayOverlayStatus() {
+  const label = modal.querySelector('#overlay-status');
+  if (label) label.textContent = overlayStatus;
+  const indicator = root.querySelector('#overlay-launch i');
+  if (indicator) indicator.hidden = !overlay.enabled;
+}
+function receiveOverlay(info) {
+  if (!overlay.enabled && !info.reset) return;
+  inSession=info.inSession===true;
+  if (overlay.enabled && typeof info.status==='string') {
+    overlayStatus = info.status;
+    displayOverlayStatus();
+  }
+  if (!data || info.preview===true) return;
+  if (info.reset===true) overlay.manual=false;
+  if (overlay.manual && info.hero) return;
+  const next = String(info.hero || '');
+  const changed = next!==state.hero && Object.hasOwn(data.heroes,next);
+  if (!changed && info.reset!==true) return;
+  resetSession(inSession && !info.reset);
+  if (changed) {
+    state.hero = next;
+    state.buildStyle = '';
+  }
+  if (modal.open && !modal.matches('.overlay-dialog, .configuration, .hero-dialog')) modal.close();
+  render();
+  if (modal.open && modal.matches('.overlay-dialog')) showOverlay();
+}
+function receiveOffer(info) {
+  if (!data || !overlay.enabled || !overlay.cards || info.revision!==sessionRevision ||
+      String(info.hero)!==state.hero || !Array.isArray(info.ids)) return;
+  lastOffer=info.ids.map(String).filter(id=>Object.hasOwn(data.augments,id)).slice(0,4);
+}
+function receiveHeld(info) {
+  if (!data || !overlay.enabled || !overlay.cards || info.revision!==sessionRevision || String(info.hero)!==state.hero) return;
+  const ids=Array.isArray(info.ids) ? info.ids : [info.id];
+  const added=[...new Set(ids.map(String))].filter(id=>Object.hasOwn(data.augments,id) && !state.held.includes(id)).slice(0,6-state.held.length);
+  if (!added.length) return;
+  for (const id of added) hold(id,false);
+  render(true);
+  if (modal.open && modal.matches('.picker')) {
+    const list=modal.querySelector('.picker-list');
+    if (list) list.innerHTML=pickerList(modal.querySelector('#pick-search')?.value||'');
+  }
+  toast('本局已拿 · '+added.map(id=>aug(id).name).join('、'));
+}
+function showOverlay() {
+  const previews = [['lobby','lobby','预览备战席'],['cards','cards','预览三选一'],['panel','overlay','预览悬停小窗']];
+  const options = [['bench','备战席'],['cards','三选一卡牌'],['panel','悬停小窗']];
+  openModal('局内浮窗',`<div class="overlay-settings scroll">
+    <div class="preview-actions">${previews.map(([value,glyph,label])=>
+      `<button ${action('preview',value)}>${icon(glyph,23)}${label}</button>`).join('')}</div>
+    <div class="opacity-row"><span>小窗背景</span>${segment('opacity',[[0,'透明'],[1,'半透明'],[2,'不透明']],overlay.opacity)}</div>
+    <div class="opacity-row"><span>本局英雄</span>${segment('heroMode',[['auto','自动识别'],['lock','锁定 '+escapeText(hero().name)]],overlay.manual?'lock':'auto')}</div>
+    <div class="overlay-controls">
+      <label class="overlay-toggle"><strong>实战识别</strong><small>下次启动沿用此设置</small>
+        <input type="checkbox" role="switch" aria-label="实战识别" data-overlay="enabled" ${overlay.enabled?'checked':''} ${bridge?'':'disabled'}></label>
+      <p>请使用无边框窗口。仅在游戏位于前台时识别局部画面，图像在本机处理，不保存截图，不自动选牌。</p>
+      <div class="overlay-options">${options.map(([key,label])=>
+        `<label class="checkline"><input type="checkbox" data-overlay="${key}" ${overlay[key]?'checked':''}>${label}</label>`).join('')}</div>
+    </div>
+    <div class="overlay-state"><span>当前状态</span><span id="overlay-status" role="status">${escapeText(overlayStatus)}</span></div>
+  </div>`,'overlay-dialog');
+}
+function dataBusy() {
+  return ['starting','saving','checking','loading'].includes(settings.status);
+}
 function updateMessage() {
-  const statusText = document.querySelector('#status-text');
-  if (!statusText) return;
-  statusText.textContent = liveMessage || (settings.source?'已配置数据仓库':'正在使用内置数据');
-  for (const field of modal.querySelectorAll('#check, #source, [data-do="save-source"]')) {
-    field.disabled = settings.status==='checking';
+  const pending = dataBusy();
+  const failed = settings.status==='error';
+  const last = settings.source && beijingTime(localStorage.getItem('lastDataCheck:'+settings.source));
+  const message = liveMessage || (settings.status==='starting'?'正在读取设置…':settings.source?'已加载本地统计。':'正在使用内置数据。');
+  for (const label of document.querySelectorAll('.last-checked')) {
+    label.textContent = last ? '上次成功检查 '+last : '尚无成功检查记录';
+  }
+  for (const label of document.querySelectorAll('#home-status, #status-text')) {
+    label.textContent = message;
+    label.title = message;
+    label.classList.toggle('warning',failed);
+  }
+  for (const button of document.querySelectorAll('.data-check')) {
+    button.disabled = pending;
+    button.setAttribute('aria-busy',String(pending));
+    button.querySelector('span').textContent = settings.status==='checking'?'检查中…':
+      settings.status==='loading'?'载入中…':'检查数据更新';
+  }
+  for (const box of document.querySelectorAll('#auto-update, #home-auto-update')) box.checked=state.autoUpdate;
+  for (const field of modal.querySelectorAll('#source, [data-do="save-source"]')) field.disabled=pending;
+  const summary = modal.querySelector('#data-summary');
+  if (summary && data) {
+    summary.textContent = data.patch+' · 全分段 · '+count(data.matches)+' 场';
+    modal.querySelector('.data-times').innerHTML=dataTimes();
   }
 }
-function resetSession() {
+function resetSession(keepHeld=false) {
+  sessionRevision++;
+  lastOffer=[];
   state.stage=0;
-  state.held=[];
+  if(!keepHeld){gameRevision++;state.held=[];}
   state.candidates=[];
   state.query='';
   state.rarity='all';
@@ -436,7 +597,9 @@ function toggleCandidate(id) {
 function hold(id, take) {
   if (state.held.includes(id)) return;
   if (state.held.length>=6) return toast('已拿记录已满，请先移除一张');
+  sessionRevision++;
   state.held.push(id);
+  if (lastOffer.includes(id)) lastOffer=[];
   state.candidates=state.candidates.filter(x=>x!==id);
   if (take) {
     state.candidates=[];
@@ -451,12 +614,17 @@ function hold(id, take) {
   }
 }
 function askUpdate() {
-  if (!settings.source) {
-    liveMessage='请先保存数据仓库地址，当前可离线使用。';
+  if (dataBusy()) return;
+  if (!bridge || !settings.source) {
+    liveMessage=bridge?'请先保存数据仓库地址，当前可离线使用。':'请在 Windows 客户端中检查更新。';
+    if (bridge && !modal.open) showSettings();
     updateMessage();
     return;
   }
-  if (settings.status!=='checking') bridge?.postMessage('update');
+  settings.status='checking';
+  liveMessage='正在检查统计数据…';
+  updateMessage();
+  bridge.postMessage('update');
 }
 document.addEventListener('click', event=>{
   const button=event.target.closest('[data-do]');
@@ -477,8 +645,32 @@ document.addEventListener('click', event=>{
       syncClientControls();
       bridge.postMessage('client-install');
       return;
+    case 'overlay': showOverlay();return;
+    case 'heroMode':
+      overlay.manual=v==='lock';
+      showOverlay();
+      sendOverlay();
+      return;
+    case 'preview':
+      if (bridge) bridge.postMessage('preview:'+v);
+      else {
+        overlayStatus='请在 Windows 客户端中预览浮窗';
+        displayOverlayStatus();
+      }
+      return;
+    case 'opacity':
+      overlay.opacity=Number(v);
+      for (const option of modal.querySelectorAll('[data-do="opacity"]')) {
+        option.setAttribute('aria-pressed',String(option===button));
+      }
+      sendOverlay();
+      return;
     case 'save-source':
       if (!bridge) return toast('请在 Windows 客户端中设置数据仓库');
+      if (dataBusy()) return;
+      settings.status='saving';
+      liveMessage='正在保存数据仓库…';
+      updateMessage();
       bridge.postMessage('source:'+document.querySelector('#source').value.trim());
       return;
     case 'update': askUpdate();return;
@@ -486,8 +678,12 @@ document.addEventListener('click', event=>{
       openModal('选择英雄',searchBox('hero-search','搜索英雄、称号或拼音首字母')+`<div class="scroll hero-list">${heroList('')}</div>`,'hero-dialog');
       return;
     case 'hero':
+      if (overlay.enabled && inSession) {
+        overlay.manual=true;
+        toast('本局已锁定 '+data.heroes[v].name+'，可在「局内浮窗」恢复自动识别');
+      }
       if (v!==state.hero) {
-        resetSession();
+        resetSession(inSession);
         state.hero=v;
         state.buildStyle='';
         localStorage.setItem('hero',v);
@@ -525,7 +721,7 @@ document.addEventListener('click', event=>{
     case 'candidate': toggleCandidate(v);break;
     case 'take': hold(v,true);keep=false;break;
     case 'held': hold(v,false);break;
-    case 'unhold': state.held=state.held.filter(id=>id!==v);break;
+    case 'unhold': sessionRevision++;state.held=state.held.filter(id=>id!==v);break;
     case 'clear': state.candidates=[];break;
     case 'reset': resetSession();keep=false;toast('已清空本局记录');break;
     case 'detail': details(v);return;
@@ -554,17 +750,32 @@ document.addEventListener('input',event=>{
   }
   if (id==='hero-search') document.querySelector('.hero-list').innerHTML=heroList(value);
   if (id==='pick-search') document.querySelector('.picker-list').innerHTML=pickerList(value);
-  if (id==='auto-update') {
+  if (id==='auto-update' || id==='home-auto-update') {
     state.autoUpdate=event.target.checked;
     localStorage.setItem('autoUpdate',String(state.autoUpdate));
+    updateMessage();
+  }
+  if (id==='startup-option' && startupOption.available && !startupOption.pending) {
+    requestStartupOption(event.target.checked?'on':'off');
   }
   if (id==='auto-client-update') {
     state.autoClientUpdate=event.target.checked;
     localStorage.setItem('autoClientUpdate',String(state.autoClientUpdate));
   }
+  const key=event.target.dataset.overlay;
+  if (['enabled','bench','panel','cards'].includes(key)) {
+    overlay[key]=event.target.checked;
+    if (key==='enabled') {
+      localStorage.setItem('overlayEnabled',String(overlay.enabled));
+      inSession=false;
+      overlayStatus=overlay.enabled?'等待英雄联盟窗口进入前台':'实战识别已关闭';
+      displayOverlayStatus();
+    }
+    sendOverlay();
+  }
 });
 async function loadStats() {
-  for(const folder of ['current','data']) {
+  for(const folder of data?['current']:['current','data']) {
     try {
       const result=await fetch('../'+folder+'/stats.json',{cache:'no-store'});
       if (!result.ok) continue;
@@ -576,33 +787,63 @@ async function loadStats() {
       state.candidates=state.candidates.filter(id=>hero().augments[id]?.[0]);
       state.held=state.held.filter(id=>data.augments[id]);
       render();
-      return;
+      return true;
     } catch(error) { console.error(error); }
   }
-  root.innerHTML='<div class="loading">读取数据失败，请检查内置数据包是否完整。</div>';
+  if (!data) root.innerHTML='<div class="loading">读取数据失败，请检查内置数据包是否完整。</div>';
+  return false;
 }
 async function startup() {
-  await loadStats();
-  if (!bridge) return;
-  if (data && root.querySelector('#ranking-rows')) bridge.postMessage('app-ready');
-  bridge.addEventListener('message',async event=>{
+  bridge?.addEventListener('message',async event=>{
     const info=event.data;
+    if (info?.type==='reopen') {
+      if (data && startupCheckHandled) {
+        if (state.autoUpdate && settings.source) askUpdate();
+        if (state.autoClientUpdate && client.status!=='available') checkClient(false);
+      }
+      return;
+    }
     if (info?.type==='client') return receiveClient(info);
-    if (info.type!=='status') return;
-    Object.assign(settings,info);
+    if (info?.type==='startup-option') return receiveStartupOption(info);
+    if (info?.type==='last-offer') return receiveOffer(info);
+    if (info?.type==='confirmed-held') return receiveHeld(info);
+    if (info?.type==='overlay') return receiveOverlay(info);
+    if (info?.type!=='status') return;
+    if (info.status==='ready' && startupCheckHandled) return;
+    if (info.version) settings.version=info.version;
+    settings.status=info.status;
+    if (typeof info.source==='string') settings.source=info.source;
     liveMessage=info.message||'';
-    if (info.status==='updated' || info.status==='saved') {
-      await loadStats();
-      if (modal.open && modal.classList.contains('configuration')) showSettings();
+    if (info.status==='updated' || info.status==='saved' || (reloadPending && info.status==='current')) {
+      const source=modal.querySelector('#source');
+      if (source && info.status==='saved') source.value=settings.source;
+      settings.status='loading';
+      liveMessage='正在载入统计数据…';
+      updateMessage();
+      reloadPending=!await loadStats();
+      if (reloadPending) {
+        settings.status='error';
+        liveMessage='新统计读取失败，继续使用当前数据。';
+        updateMessage();
+        return;
+      }
+      settings.status=info.status;
+      liveMessage=info.message||'';
       if (info.status==='updated') toast('数据更新完成');
+    }
+    if ((info.status==='updated' || info.status==='current') && settings.source) {
+      localStorage.setItem('lastDataCheck:'+settings.source,String(Date.now()));
     }
     updateMessage();
     if (info.status==='ready' && !startupCheckHandled) {
       startupCheckHandled = true;
       if (state.autoClientUpdate) checkClient(true);
     }
-    if ((info.status==='ready'&&state.autoUpdate || info.status==='saved')&&info.source) askUpdate();
+    if ((info.status==='ready'&&state.autoUpdate || info.status==='saved')&&settings.source) askUpdate();
   });
+  await loadStats();
+  if (!bridge) return;
+  if (data && root.querySelector('#ranking-rows')) bridge.postMessage('app-ready');
   bridge.postMessage('settings');
 }
 startup();

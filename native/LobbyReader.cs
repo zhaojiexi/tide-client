@@ -1,0 +1,650 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading.Tasks;
+using Windows.Globalization;
+using Windows.Graphics.Imaging;
+using Windows.Media.Ocr;
+using Windows.Storage.Streams;
+
+namespace Tide
+{
+    internal sealed class LobbyResult
+    {
+        internal string Hero;
+        internal string[] Bench = new string[0];
+        internal Rectangle[] Slots = new Rectangle[0];
+        internal bool Active, Cards;
+    }
+
+    // One reader per worker. The caller owns all bitmaps. No window handles, screen
+    // capture, credentials or game processes are needed by the classifier.
+    internal sealed class LobbyReader
+    {
+        private const int Grid = 14, Variants = 4;
+        private readonly List<Portrait> portraits = new List<Portrait>();
+        private readonly Dictionary<string, string> labels = new Dictionary<string, string>();
+        private readonly TextReader text = new TextReader();
+        private readonly Cache[] cache = new Cache[11];
+        private static readonly Point[] samples = MakeSamples();
+        private static readonly int[] neighbors = MakeNeighbors();
+
+        internal LobbyReader(string siteDirectory)
+        {
+            string file = Path.Combine(siteDirectory, "assets", "vision", "lobby.bin");
+            if (!File.Exists(file)) return;
+            using (var input = new BinaryReader(File.OpenRead(file)))
+            {
+                if (input.ReadUInt32() != 0x31424c54) throw new InvalidDataException("Unknown lobby descriptors");
+                int count = input.ReadUInt16();
+                if (count < 1 || count > 512) throw new InvalidDataException("Invalid lobby descriptor count");
+                for (int i = 0; i < count; i++)
+                {
+                    var p = new Portrait { Id = input.ReadUInt16().ToString(CultureInfo.InvariantCulture) };
+                    for (int k = 0; k < 2; k++)
+                    {
+                        string name = Clean(Encoding.UTF8.GetString(input.ReadBytes(input.ReadByte())));
+                        if (name.Length == 0) continue;
+                        string prior;
+                        labels[name] = labels.TryGetValue(name, out prior) && prior != p.Id ? null : p.Id;
+                    }
+                    for (int k = 0; k < Variants; k++)
+                    {
+                        var v = new float[samples.Length * 3];
+                        for (int j = 0; j < v.Length; j++) v[j] = input.ReadByte();
+                        Normalize(v);
+                        p.Shape[k] = v;
+                    }
+                    portraits.Add(p);
+                }
+                if (input.BaseStream.Position != input.BaseStream.Length) throw new InvalidDataException("Invalid lobby descriptors");
+            }
+        }
+
+        private static Rectangle Box(Size size, int left, int top, int right, int bottom)
+        {
+            return Rectangle.FromLTRB(left * size.Width / 1920, top * size.Height / 1080,
+                                      right * size.Width / 1920, bottom * size.Height / 1080);
+        }
+
+        internal static Rectangle[] Areas(Size client)
+        {
+            // Relative to the client area, in physical pixels. Only the two small
+            // horizontal strips (0, 2) are needed until a selection screen is likely.
+            return new[] { Box(client, 414, 12, 1396, 92), Box(client, 82, 157, 335, 729),
+                           Box(client, 780, 155, 1140, 220), Box(client, 430, 600, 1490, 690) };
+        }
+
+        private static Rectangle Slot(Size s, int i) { return Box(s, 528 + 88*i, 16, 600 + 88*i, 88); }
+        private static Rectangle Local(Rectangle r, Rectangle area) { r.Offset(-area.X, -area.Y); return r; }
+
+        // Bit 0 requests the team column, bit 1 the opening cards' caption strip.
+        internal int Probe(Bitmap top, Bitmap title, Size client)
+        {
+            if (portraits.Count == 0 || client.Width < 640 || client.Height < 360) return 0;
+            Rectangle[] a = Areas(client);
+            int result = 0;
+            if (Fits(title, a[2]) && IsPrompt(new Pixels(title))) result |= 2;
+            if (Fits(top, a[0]))
+            {
+                Pixels p = new Pixels(top);
+                if (HasMarker(p, a[0], client)) result |= 1;
+                else
+                {
+                    // Some regions use a different label. A strong match at one
+                    // of the exact reserved positions is enough to request the team.
+                    for (int i = 0; i < 10; i++)
+                        if (Match(p, Local(Slot(client, i), a[0]), i) != null) { result |= 1; break; }
+                }
+            }
+            return result;
+        }
+
+        private bool HasMarker(Pixels p, Rectangle area, Size client)
+        {
+            Rectangle r = Local(Box(client, 420, 28, 500, 64), area);
+            // Request the team column even without the optional Chinese OCR language.
+            return p.IsText(r, false) && (text.Read(p, r, 0, false).Contains("可用") || p.LooksLikeLabel(r));
+        }
+
+        private bool IsPrompt(Pixels p)
+        {
+            Rectangle r = p.Bounds;
+            if (!p.IsText(r, false)) return false;
+            string s = text.Read(p, r, 1, false);
+            return s.Contains("选择你的英雄") || s.Contains("選擇你的英雄") ||
+                   (s.Contains("选择") && s.Contains("英雄"));
+        }
+
+        internal LobbyResult Read(Bitmap[] crops, Size client)
+        {
+            var result = new LobbyResult();
+            if (crops == null || portraits.Count == 0 || client.Width < 640 || client.Height < 360) return result;
+            Rectangle[] a = Areas(client);
+            var ids = new List<string>();
+            var slots = new List<Rectangle>();
+            if (crops.Length > 3 && Fits(crops[2], a[2]) && Fits(crops[3], a[3]) && IsPrompt(new Pixels(crops[2])))
+            {
+                ReadCards(new Pixels(crops[3]), a[3], client, ids, slots);
+                // A choice is a candidate, never evidence of the selected hero.
+                result.Active = result.Cards = true;
+                result.Bench = ids.ToArray();
+                result.Slots = slots.ToArray();
+                return result;
+            }
+            bool marker = false;
+            if (crops.Length > 0 && Fits(crops[0], a[0]))
+            {
+                var p = new Pixels(crops[0]);
+                marker = HasMarker(p, a[0], client);
+                for (int i = 0; i < 10; i++)
+                {
+                    Rectangle box = Slot(client, i);
+                    string id = Match(p, Local(box, a[0]), i);
+                    if (id == null || ids.Contains(id)) continue;
+                    ids.Add(id);
+                    slots.Add(box);
+                }
+            }
+            if (crops.Length > 1 && Fits(crops[1], a[1]))
+                result.Hero = MyHero(new Pixels(crops[1]), a[1], client);
+            result.Active = result.Hero != null || ids.Count >= 2 || (marker && ids.Count > 0);
+            if (result.Active)
+            {
+                result.Bench = ids.ToArray();
+                result.Slots = slots.ToArray();
+            }
+            return result;
+        }
+
+        private static bool Fits(Bitmap b, Rectangle r)
+        {
+            return b != null && r.Width > 0 && r.Height > 0 && b.Width == r.Width && b.Height == r.Height;
+        }
+
+        private string MyHero(Pixels p, Rectangle area, Size client)
+        {
+            int row = -1;
+            for (int i = 0; i < 5; i++)
+            {
+                Rectangle titleArea = Local(Box(client, 188, 176 + 120*i, 330, 206 + 120*i), area);
+                if (!p.IsText(titleArea, true)) continue;
+                if (row >= 0) return null; // Never guess between highlighted rows.
+                row = i;
+            }
+            if (row < 0) return null;
+            Rectangle face = Local(Box(client, 85, 160 + 120*row, 171, 246 + 120*row), area);
+            string icon = Match(p, face, 10);
+            Rectangle tag = Local(Box(client, 188, 176 + 120*row, 330, 206 + 120*row), area);
+            string name = text.Read(p, tag, 2, true);
+            string byName;
+            // A skin can completely replace the standard portrait. Only accept
+            // a whole known title or name. Conflicting evidence stays unknown.
+            if (name.Length >= 2 && labels.TryGetValue(name, out byName) && byName != null)
+                return icon == null || icon == byName ? byName : null;
+            return icon;
+        }
+
+        private void ReadCards(Pixels p, Rectangle area, Size client, List<string> ids, List<Rectangle> slots)
+        {
+            var spans = p.CaptionSpans();
+            if (spans.Count < 2 || spans.Count > 3) return;
+            for (int i = 0; i < spans.Count; i++)
+            {
+                Rectangle span = spans[i];
+                string name = text.Read(p, span, i + 3, false);
+                string id;
+                if (name.Length < 2 || !labels.TryGetValue(name, out id) || id == null)
+                {
+                    // Some small glyphs are clearer before enlargement. Retry at
+                    // the native resolution instead of fuzzy-matching a title.
+                    if (span.Height >= 90) continue;
+                    name = text.Read(p, span, i+6, false);
+                    if (name.Length < 2 || !labels.TryGetValue(name, out id) || id == null) continue;
+                }
+                if (ids.Contains(id)) continue;
+                int cx = area.X + span.X + span.Width / 2;
+                int half = (int)Math.Round(client.Width * 138.0 / 1920);
+                ids.Add(id);
+                slots.Add(Rectangle.FromLTRB(cx - half, 270 * client.Height / 1080,
+                                             cx + half, 718 * client.Height / 1080));
+            }
+        }
+
+        private static string Clean(string value)
+        {
+            var s = new StringBuilder();
+            foreach (char c in value) if (char.IsLetterOrDigit(c)) s.Append(c);
+            return s.ToString();
+        }
+
+        private static Point[] MakeSamples()
+        {
+            var points = new List<Point>();
+            for (int y = 0; y < Grid; y++)
+                for (int x = 0; x < Grid; x++)
+                {
+                    int dx = 2*x + 1 - Grid, dy = 2*y + 1 - Grid;
+                    if (dx*dx + dy*dy <= 156) points.Add(new Point(x, y));
+                }
+            return points.ToArray();
+        }
+
+        private sealed class Portrait
+        {
+            internal string Id;
+            internal float[][] Shape = new float[Variants][];
+        }
+
+        private static int[] MakeNeighbors()
+        {
+            var edges = new List<int>();
+            for (int i = 0; i < samples.Length; i++)
+                for (int j = i+1; j < samples.Length; j++)
+                    if (Math.Abs(samples[i].X-samples[j].X) + Math.Abs(samples[i].Y-samples[j].Y) == 1)
+                    { edges.Add(i*3); edges.Add(j*3); }
+            return edges.ToArray();
+        }
+
+        private static bool SimilarEdges(float[] a, float[] b)
+        {
+            // A few broad bands of color may correlate strongly with an icon.
+            // Verify detail along neighboring sample pairs before accepting it.
+            float dot = 0, aa = 0, bb = 0;
+            for (int k = 0; k < neighbors.Length; k += 2)
+                for (int c = 0; c < 3; c++)
+                {
+                    int i = neighbors[k]+c, j = neighbors[k+1]+c;
+                    float da = a[i]-a[j], db = b[i]-b[j];
+                    dot += da*db; aa += da*da; bb += db*db;
+                }
+            return dot > 0 && dot*dot > .21f*aa*bb;
+        }
+
+        private sealed class Cache
+        {
+            internal ulong Signature;
+            internal string Id;
+        }
+
+        private static bool Normalize(float[] v)
+        {
+            float r = 0, g = 0, b = 0;
+            for (int i = 0; i < v.Length; i += 3) { r += v[i]; g += v[i+1]; b += v[i+2]; }
+            r /= samples.Length; g /= samples.Length; b /= samples.Length;
+            float power = 0;
+            for (int i = 0; i < v.Length; i += 3)
+            {
+                v[i] -= r; v[i+1] -= g; v[i+2] -= b;
+                power += v[i]*v[i] + v[i+1]*v[i+1] + v[i+2]*v[i+2];
+            }
+            if (power < 81 * v.Length) return false;
+            float inverse = (float)(1 / Math.Sqrt(power));
+            for (int i = 0; i < v.Length; i++) v[i] *= inverse;
+            return true;
+        }
+
+        private static bool Sample(Pixels p, double cx, double cy, double width, double height, float[] v)
+        {
+            double dx = width / Grid, dy = height / Grid;
+            int n = 0;
+            foreach (Point point in samples)
+            {
+                double x = cx + (point.X - 6.5) * dx, y = cy + (point.Y - 6.5) * dy;
+                int ax = (int)(x - dx*.24), bx = (int)(x + dx*.24);
+                int ay = (int)(y - dy*.24), by = (int)(y + dy*.24);
+                if (ax < 0 || bx >= p.W || ay < 0 || by >= p.H) return false;
+                int a = p.Data[ay*p.W + ax], b = p.Data[ay*p.W + bx];
+                int c = p.Data[by*p.W + ax], d = p.Data[by*p.W + bx];
+                v[n++] = ((a>>16 & 255)+(b>>16 & 255)+(c>>16 & 255)+(d>>16 & 255))*.25f;
+                v[n++] = ((a>>8 & 255)+(b>>8 & 255)+(c>>8 & 255)+(d>>8 & 255))*.25f;
+                v[n++] = ((a & 255)+(b & 255)+(c & 255)+(d & 255))*.25f;
+            }
+            return Normalize(v);
+        }
+
+        private void Score(float[] v, float[] scores)
+        {
+            for (int i = 0; i < portraits.Count; i++)
+            {
+                float[][] shapes = portraits[i].Shape;
+                for (int k = 0; k < shapes.Length; k++)
+                {
+                    float[] z = shapes[k];
+                    float a = 0, b = 0, c = 0;
+                    for (int j = 0; j < z.Length; j += 3)
+                    {
+                        a += z[j]*v[j]; b += z[j+1]*v[j+1]; c += z[j+2]*v[j+2];
+                    }
+                    float match = a+b+c;
+                    if (match > scores[i] && match >= .77f && !SimilarEdges(v, z)) match = .70f;
+                    scores[i] = Math.Max(scores[i], match);
+                }
+            }
+        }
+
+        private string Winner(float[] scores, float threshold, float margin)
+        {
+            float best = 0, next = 0;
+            int index = -1;
+            for (int i = 0; i < scores.Length; i++)
+            {
+                float score = scores[i];
+                if (score > best) { next = best; best = score; index = i; }
+                else if (score > next) next = score;
+            }
+            return index >= 0 && best >= threshold && best-next >= margin ? portraits[index].Id : null;
+        }
+
+        private string Match(Pixels p, Rectangle r, int slot)
+        {
+            ulong sig = p.Fingerprint(r);
+            Cache old = cache[slot];
+            if (old != null && old.Signature == sig) return old.Id;
+            Cache item = cache[slot] = new Cache { Signature = sig };
+            var v = new float[samples.Length*3];
+            double x = r.X + r.Width*.5, y = r.Y + r.Height*.5;
+            if (!Sample(p, x, y, r.Width*.84, r.Height*.84, v)) return null;
+            var scores = new float[portraits.Count];
+            Score(v, scores);
+            string strong = Winner(scores, .86f, .13f);
+            if (strong != null) return item.Id = strong;
+            float highest = 0;
+            for (int i = 0; i < scores.Length; i++) highest = Math.Max(highest, scores[i]);
+            if (highest < .43f) return null;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    if (dx == 0 && dy == 0) continue;
+                    if (Sample(p, x + dx*r.Width*.048, y + dy*r.Height*.048, r.Width*.84, r.Height*.84, v))
+                        Score(v, scores);
+                }
+            return item.Id = Winner(scores, .77f, .11f);
+        }
+
+        private sealed class Pixels
+        {
+            internal int W, H;
+            internal int[] Data;
+            internal Rectangle Bounds { get { return new Rectangle(0, 0, W, H); } }
+
+            internal Pixels(Bitmap b)
+            {
+                W = b.Width; H = b.Height;
+                Data = new int[W*H];
+                BitmapData d = b.LockBits(Bounds, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    if (d.Stride == W*4) Marshal.Copy(d.Scan0, Data, 0, W*H);
+                    else for (int y = 0; y < H; y++) Marshal.Copy(IntPtr.Add(d.Scan0, y*d.Stride), Data, y*W, W);
+                }
+                finally { b.UnlockBits(d); }
+            }
+
+            internal ulong Fingerprint(Rectangle r)
+            {
+                ulong h = (ulong)(r.Width*65536 + r.Height);
+                int step = Math.Max(1, r.Height / 28);
+                for (int y = r.Top; y < r.Bottom; y += step)
+                    for (int x = r.Left; x < r.Right; x += step)
+                        h = unchecked((h ^ (uint)(Data[y*W+x] & 0xf8f8f8)) * 1099511628211UL);
+                return h;
+            }
+
+            private static bool Ink(int c, bool gold)
+            {
+                int r = (c>>16)&255, g = (c>>8)&255, b = c&255;
+                return gold ? r > 187 && g > 133 && b < 132 && r-b > 99
+                            : r > 155 && g > 135 && b > 82;
+            }
+
+            internal bool IsText(Rectangle r, bool gold)
+            {
+                int count = 0, n = r.Width * r.Height, letterRows = 0;
+                for (int y = r.Top; y < r.Bottom; y++)
+                {
+                    int strokes = 0;
+                    bool previous = false;
+                    for (int x = r.Left; x < r.Right; x++)
+                    {
+                        bool ink = Ink(Data[y*W+x], gold);
+                        if (ink) { count++; if (!previous) strokes++; }
+                        previous = ink;
+                    }
+                    if (strokes >= 3) letterRows++;
+                }
+                // A solid gold illustration in the lobby is not a highlighted
+                // title. Require strokes on several separate scan lines.
+                return letterRows >= Math.Max(2, r.Height/10) &&
+                       count > n * (gold ? .017 : .009) && count < n*.44;
+            }
+
+            internal bool LooksLikeLabel(Rectangle r)
+            {
+                int ink = 0, outside = 0;
+                for (int y = r.Top; y < r.Bottom; y++)
+                    for (int x = r.Left; x < r.Right; x++)
+                        if (Ink(Data[y*W+x], false))
+                        {
+                            ink++;
+                            if (y < r.Top + r.Height*.1 || y >= r.Bottom - r.Height*.1) outside++;
+                        }
+                return ink > 0 && outside*5 < ink;
+            }
+
+            // Group bright letter columns by the much larger inter-card gap.
+            internal List<Rectangle> CaptionSpans()
+            {
+                var spans = new List<Rectangle>();
+                int start = -1, end = -1;
+                for (int x = 0; x <= W; x++)
+                {
+                    int bright = 0;
+                    if (x < W)
+                        for (int y = 0; y < H; y++)
+                        {
+                            int c = Data[y*W+x];
+                            if ((c >> 16 & 255) > 150 && (c >> 8 & 255) > 148 && (c & 255) > 122) bright++;
+                        }
+                    if (start >= 0 && (x == W || x-end > H*.35))
+                    {
+                        if (end-start > H*.30 && end-start < H*3.15)
+                        {
+                            int left = Math.Max(0, start-H/9), right = Math.Min(W, end+H/9+1);
+                            spans.Add(Rectangle.FromLTRB(left, 0, right, H));
+                        }
+                        start = -1;
+                    }
+                    if (bright < Math.Max(2, H/40) || bright > H*.77) continue;
+                    if (start < 0) start = x;
+                    end = x;
+                }
+                return spans;
+            }
+        }
+
+        // OCR is local and optional. Repeated static glyph masks reuse the result.
+        private sealed class TextReader
+        {
+            private readonly OcrEngine engine;
+            private readonly Cache[] prior = new Cache[9];
+
+            internal TextReader()
+            {
+                try { engine = OcrEngine.TryCreateFromLanguage(new Language("zh-CN")); }
+                catch (Exception) { } // No Chinese OCR language pack: keep portrait recognition.
+            }
+
+            internal string Read(Pixels p, Rectangle r, int index, bool gold)
+            {
+                if (engine == null) return "";
+                ulong h = (ulong)(r.Width*65536 + r.Height);
+                for (int y = r.Top; y < r.Bottom; y++)
+                    for (int x = r.Left; x < r.Right; x++)
+                    {
+                        int c = p.Data[y*p.W + x];
+                        int v = gold ? c>>16 & 255 : c>>8 & 255;
+                        h = unchecked((h ^ (v > 145 ? 1UL : 0UL)) * 1099511628211UL);
+                    }
+                Cache hit = prior[index];
+                if (hit != null && hit.Signature == h) return hit.Id;
+                int scale = index >= 6 ? 1 : Math.Max(1, Math.Min(4, (int)Math.Round((index < 3 ? 80.0 : 135.0) / r.Height)));
+                int w = (r.Width*scale+27) & ~3, height = r.Height*scale+24;
+                byte[] image = new byte[w*height];
+                for (int k = 0; k < image.Length; k++) image[k] = 255;
+                for (int y = 0; y < r.Height*scale; y++)
+                    for (int x = 0; x < r.Width*scale; x++)
+                    {
+                        int left = r.X+x/scale, top = r.Y+y/scale;
+                        int right = Math.Min(left+1,r.Right-1), bottom = Math.Min(top+1,r.Bottom-1);
+                        int sx = x%scale, sy = y%scale, channel = gold ? 16 : 8;
+                        int a = (p.Data[top*p.W+left] >> channel & 255)*(scale-sx) +
+                                (p.Data[top*p.W+right] >> channel & 255)*sx;
+                        int b = (p.Data[bottom*p.W+left] >> channel & 255)*(scale-sx) +
+                                (p.Data[bottom*p.W+right] >> channel & 255)*sx;
+                        int v = (a*(scale-sy) + b*sy)/(scale*scale);
+                        image[(y+12)*w+x+12] = (byte)Math.Max(0, Math.Min(255, (216-v)*2));
+                    }
+                try
+                {
+                    string value;
+                    using (var writer = new DataWriter())
+                    {
+                        writer.WriteBytes(image);
+                        using (var bitmap = SoftwareBitmap.CreateCopyFromBuffer(writer.DetachBuffer(),
+                                   BitmapPixelFormat.Gray8, w, height, BitmapAlphaMode.Ignore))
+                        {
+                            var done = new TaskCompletionSource<bool>();
+                            var operation = engine.RecognizeAsync(bitmap);
+                            operation.Completed = (op, status) => done.TrySetResult(true);
+                            if (!done.Task.Wait(1600)) { operation.Cancel(); return ""; }
+                            value = Clean(operation.GetResults().Text);
+                        }
+                    }
+                    prior[index] = new Cache { Signature = h, Id = value };
+                    return value;
+                }
+                catch (Exception) { return ""; }
+            }
+        }
+
+        // The in-game HUD occupies a strip to the left of screen center.
+        internal static Rectangle HudArea(Size client)
+        {
+            // Anchor to height so an ultrawide monitor does not move the search
+            // into the left side of the map. A missing or relocated HUD is fine.
+            int cx = client.Width/2, h = client.Height;
+            return Rectangle.FromLTRB(Math.Max(0, cx-(int)(h*.43)), (int)(h*.838),
+                                      Math.Max(0, cx-(int)(h*.055)), h);
+        }
+
+        private struct Ring
+        {
+            internal int X, Y, R, Weight;
+        }
+
+        private static List<Ring> Circles(Pixels p, int step)
+        {
+            // Low-resolution concentric contrast, one vote per direction. Retain
+            // only distinct rings before trying the much costlier icon classifier.
+            int w = p.W/step, h = p.H/step;
+            int[] luma = new int[w*h];
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    int c = p.Data[(y*step+step/2)*p.W + x*step+step/2];
+                    luma[y*w+x] = ((c >> 16 & 255) + 2*(c>>8 & 255) + (c&255))/4;
+                }
+            var candidates = new List<Ring>();
+            const int rays = 20;
+            var inner = new int[rays];
+            var outer = new int[rays];
+            for (int r = Math.Max(5, h*12/100); r <= h*35/100; r++)
+            {
+                for (int i = 0; i < rays; i++)
+                {
+                    double a = i * (2*Math.PI/rays);
+                    inner[i] = (int)Math.Round((r-1)*Math.Cos(a)) + w*(int)Math.Round((r-1)*Math.Sin(a));
+                    outer[i] = (int)Math.Round((r+1)*Math.Cos(a)) + w*(int)Math.Round((r+1)*Math.Sin(a));
+                }
+                // The disk sits just above the bottom edge. Small rings well
+                // inside a larger portrait can otherwise resemble other heroes.
+                for (int y = Math.Max(Math.Max(r+1, h/3), h-2*r); y < h-r-1; y++)
+                    for (int x = r+1; x < w-r-1; x++)
+                    {
+                        int total = 0, hits = 0, offset = y*w+x;
+                        for (int i = 0; i < rays; i++)
+                        {
+                            int delta = Math.Abs(luma[offset+outer[i]] - luma[offset+inner[i]]);
+                            if (delta > 22) hits++;
+                            total += Math.Min(90, delta);
+                        }
+                        if (hits < 13 || total < 720) continue;
+                        int weight = total + 32*hits;
+                        if (candidates.Count == 22 && candidates[21].Weight >= weight) continue;
+                        int k = 0;
+                        for (; k < candidates.Count; k++)
+                        {
+                            Ring old = candidates[k];
+                            if (Math.Abs(x-old.X) <= 2 && Math.Abs(y-old.Y) <= 2 && Math.Abs(r-old.R) <= 3) break;
+                        }
+                        if (k < candidates.Count)
+                        {
+                            if (candidates[k].Weight >= weight) continue;
+                            candidates.RemoveAt(k);
+                        }
+                        k = 0;
+                        while (k < candidates.Count && candidates[k].Weight > weight) k++;
+                        candidates.Insert(k, new Ring { X=x, Y=y, R=r, Weight=weight });
+                        if (candidates.Count > 22) candidates.RemoveAt(22);
+                    }
+            }
+            return candidates;
+        }
+
+        internal string ReadHud(Bitmap cropped, Size client)
+        {
+            if (portraits.Count == 0 || client.Height < 480 || !Fits(cropped, HudArea(client))) return null;
+            Pixels p = new Pixels(cropped);
+            int step = Math.Max(1, (int)Math.Round(client.Height / 360.0));
+            var scores = new float[portraits.Count];
+            var v = new float[samples.Length*3];
+            var shortlist = new List<Ring>();
+            var local = new float[portraits.Count];
+            foreach (Ring ring in Circles(p, step))
+            {
+                double side = 1.66 * ring.R * step;
+                if (!Sample(p, (ring.X+.5)*step, (ring.Y+.5)*step, side, side, v)) continue;
+                Array.Clear(local, 0, local.Length);
+                Score(v, local);
+                float best = 0;
+                for (int i = 0; i < scores.Length; i++)
+                {
+                    scores[i] = Math.Max(scores[i], local[i]);
+                    best = Math.Max(best, local[i]);
+                }
+                if (best > .64f && shortlist.Count < 4) shortlist.Add(ring);
+            }
+            string strong = Winner(scores, .86f, .14f);
+            if (strong != null) return strong;
+            foreach (Ring ring in shortlist)
+            {
+                double side = 1.62 * ring.R * step;
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        double x = (ring.X + .5 + dx*ring.R*.108)*step;
+                        double y = (ring.Y + .5 + dy*ring.R*.108)*step;
+                        if (Sample(p, x, y, side, side, v)) Score(v, scores);
+                    }
+            }
+            // Many more candidate locations than a fixed slot: prefer a miss.
+            return Winner(scores, .82f, .13f);
+        }
+    }
+}

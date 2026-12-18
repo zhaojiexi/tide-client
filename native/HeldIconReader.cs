@@ -1,0 +1,474 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Web.Script.Serialization;
+
+namespace Tide
+{
+    // The caller supplies only the visible HUD crop, after an offer disappears.
+    // A positive result is evidence for that offer, never a list of owned items.
+    internal sealed class HeldIconReader
+    {
+        private const int Source = 50, Grid = 24;
+        private readonly Dictionary<string, Icon> icons = new Dictionary<string, Icon>();
+
+        private sealed class Icon
+        {
+            internal byte[] Alpha;
+            internal float[] Feature;
+            internal bool Unique = true;
+            internal bool BrightStrokes;
+            internal readonly List<Icon> Similar = new List<Icon>();
+        }
+
+        internal static Rectangle Area(Size gameSize)
+        {
+            return Rectangle.FromLTRB((int)(gameSize.Width * .06), (int)(gameSize.Height * .78),
+                                      (int)(gameSize.Width * .53), gameSize.Height);
+        }
+
+        internal HeldIconReader(string siteDirectory)
+        {
+            string root = Path.Combine(siteDirectory, "assets");
+            var atlas = new JavaScriptSerializer().Deserialize<Dictionary<string, int>>(
+                File.ReadAllText(Path.Combine(root, "overlay.json")));
+            using (var image = new Bitmap(Path.Combine(root, "overlay.png")))
+            {
+                foreach (var entry in atlas)
+                {
+                    if (!entry.Key.StartsWith("augments/", StringComparison.Ordinal)) continue;
+                    int x = entry.Value % 24 * 52 + 1, y = entry.Value / 24 * 52 + 1;
+                    var icon = new Icon { Alpha = new byte[Source * Source] };
+                    var bits = image.LockBits(new Rectangle(x, y, Source, Source), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                    try
+                    {
+                        int sum = 0, count = 0;
+                        for (int row = 0; row < Source; ++row)
+                            for (int col = 0; col < Source; ++col)
+                            {
+                                int offset = row * bits.Stride + col * 4;
+                                byte alpha = Marshal.ReadByte(bits.Scan0, offset + 3);
+                                icon.Alpha[row * Source + col] = alpha;
+                                if (alpha <= 150) continue;
+                                sum += Marshal.ReadByte(bits.Scan0, offset) + 2 * Marshal.ReadByte(bits.Scan0, offset + 1)
+                                    + Marshal.ReadByte(bits.Scan0, offset + 2);
+                                ++count;
+                            }
+                        icon.BrightStrokes = count > 0 && sum >= 4 * 155 * count;
+                    }
+                    finally { image.UnlockBits(bits); }
+                    icon.Feature = Normalized(Resize(icon.Alpha, Grid));
+                    if (icon.Feature == null) continue;
+                    // Some different IDs share the glyph, others differ only in
+                    // very faint edge decorations. Never guess between them.
+                    foreach (Icon other in icons.Values)
+                    {
+                        double score = Dot(icon.Feature, other.Feature);
+                        if (score >= .975) icon.Unique = other.Unique = false;
+                        if (score >= .70)
+                        {
+                            icon.Similar.Add(other);
+                            other.Similar.Add(icon);
+                        }
+                    }
+                    icons.Add(entry.Key.Substring(9), icon);
+                }
+            }
+        }
+
+        // Area average the atlas opacity, retaining thin strokes in small icons.
+        private static byte[] Resize(byte[] src, int size)
+        {
+            var result = new byte[size * size];
+            for (int y = 0; y < size; ++y)
+                for (int x = 0; x < size; ++x)
+                {
+                    int x0 = x * Source, y0 = y * Source, sum = 0;
+                    for (int row = y0 / size; row * size < y0 + Source; ++row)
+                    {
+                        int dy = Math.Min((row + 1) * size, y0 + Source) - Math.Max(row * size, y0);
+                        for (int col = x0 / size; col * size < x0 + Source; ++col)
+                        {
+                            int dx = Math.Min((col + 1) * size, x0 + Source) - Math.Max(col * size, x0);
+                            sum += src[row * Source + col] * dx * dy;
+                        }
+                    }
+                    result[y * size + x] = (byte)((sum + Source * Source / 2) / (Source * Source));
+                }
+            return result;
+        }
+
+        private static float[] Normalized(byte[] signal)
+        {
+            double mean = 0, power = 0;
+            foreach (byte value in signal) mean += value;
+            mean /= signal.Length;
+            foreach (byte value in signal) power += (value - mean) * (value - mean);
+            if (power < signal.Length * 24 * 24) return null;
+            var output = new float[signal.Length];
+            double gain = 1 / Math.Sqrt(power);
+            for (int i = 0; i < output.Length; ++i) output[i] = (float)((signal[i] - mean) * gain);
+            return output;
+        }
+
+        private static double Dot(float[] a, float[] b)
+        {
+            double score = 0;
+            for (int i = 0; i < a.Length; ++i) score += a[i] * b[i];
+            return score;
+        }
+
+        // Pick spatially separated stroke locations. Start the search at bright
+        // image pixels only and test a handful of probes before comparing a tile.
+        private static int[] Probes(byte[] template, int size, int stride)
+        {
+            int[] selected = new int[5];
+            for (int j = 0; j < selected.Length; ++j)
+            {
+                int best = -1, weight = -1;
+                for (int i = 0; i < template.Length; ++i)
+                {
+                    if (template[i] < 155) continue;
+                    int spread = size * size;
+                    for (int k = 0; k < j; ++k)
+                    {
+                        int dx = i % size - selected[k] % size, dy = i / size - selected[k] / size;
+                        spread = Math.Min(spread, dx * dx + dy * dy);
+                    }
+                    int merit = spread * template[i];
+                    if (merit > weight) { weight = merit; best = i; }
+                }
+                if (weight <= 0) return null;
+                selected[j] = best;
+            }
+            for (int i = 0; i < selected.Length; ++i)
+                selected[i] = selected[i] / size * stride + selected[i] % size;
+            return selected;
+        }
+
+        private static byte[] Gray(Bitmap crop, int scale, int width, int height)
+        {
+            var result = new byte[width * height];
+            var bits = crop.LockBits(new Rectangle(Point.Empty, crop.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                var line = new byte[crop.Width * 4];
+                var sums = new int[width];
+                for (int y = 0; y < height; ++y)
+                {
+                    Array.Clear(sums, 0, width);
+                    for (int dy = 0; dy < scale; ++dy)
+                    {
+                        Marshal.Copy(IntPtr.Add(bits.Scan0, (y * scale + dy) * bits.Stride), line, 0, line.Length);
+                        for (int x = 0, p = 0; x < width; ++x)
+                            for (int dx = 0; dx < scale; ++dx, p += 4)
+                                sums[x] += line[p] + 2 * line[p + 1] + line[p + 2];
+                    }
+                    for (int x = 0; x < width; ++x)
+                        result[y * width + x] = (byte)(sums[x] / (4 * scale * scale));
+                }
+            }
+            finally { crop.UnlockBits(bits); }
+            return result;
+        }
+
+        // Reject solid UI rectangles and unrelated texture cheaply. Re-centre
+        // both samples since the small grid need not have the full tile's mean.
+        private static bool Plausible(byte[] img,int pos,int width,int size,float[] model,bool previous)
+        {
+            int step=Math.Max(2,size/7),half=step/2,n=0;
+            double sx=0,sy=0,xx=0,yy=0,xy=0;
+            for(int y=half;y<size;y+=step)
+                for(int x=half;x<size;x+=step){
+                    double a=img[pos+y*width+x],b=model[y*size+x];
+                    sx+=a;sy+=b;xx+=a*a;yy+=b*b;xy+=a*b;n++;
+                }
+            double cov=n*xy-sx*sy;
+            double norm=(n*xx-sx*sx)*(n*yy-sy*sy);
+            return norm<=1e-7 || (cov>0 && cov*cov>norm*(previous ? .065 : .18));
+        }
+
+        private static double Correlation(byte[] img, int offset, int width, int size, float[] model, int minimum = 30)
+        {
+            int sum = 0, power = 0;
+            double product = 0;
+            for (int y = 0, i = 0; y < size; ++y, offset += width)
+                for (int x = 0; x < size; ++x, ++i)
+                {
+                    int value = img[offset + x];
+                    sum += value;
+                    power += value * value;
+                    product += value * model[i];
+                }
+            int area = size * size;
+            double contrast = power - (double)sum * sum / area;
+            return contrast > area * minimum * minimum ? product / Math.Sqrt(contrast) : 0;
+        }
+
+        private static bool ClearWinner(Icon icon, byte[] img, int offset, int width, int size, double score)
+        {
+            if (!icon.Unique) return false;
+            foreach (Icon other in icon.Similar)
+            {
+                float[] alternative = Normalized(Resize(other.Alpha, size));
+                if (alternative != null && Correlation(img, offset, width, size, alternative) > score - .023) return false;
+            }
+            return true;
+        }
+
+        // A short-lived grayscale snapshot with the original dimensions appended.
+        // The caller owns it for the current offer only. Never retain a Bitmap.
+        internal static byte[] Baseline(Bitmap crop, Size gameSize)
+        {
+            if (crop == null || gameSize.Height < 600 || gameSize.Height > 8640 ||
+                crop.Size != Area(gameSize).Size) return null;
+            int scale = (gameSize.Height + 1199) / 1200;
+            int width = crop.Width / scale, height = crop.Height / scale;
+            if (width < 30 || width > 3200) return null;
+            byte[] image = Gray(crop, scale, width, height);
+            if (!Usable(image, image.Length)) return null;
+            int end = image.Length;
+            Array.Resize(ref image, end + 8);
+            BitConverter.GetBytes(gameSize.Width).CopyTo(image, end);
+            BitConverter.GetBytes(gameSize.Height).CopyTo(image, end + 4);
+            return image;
+        }
+
+        private static bool Usable(byte[] image, int length)
+        {
+            int bright = 0, sum = 0;
+            for (int i = 0; i < length; ++i)
+            {
+                sum += image[i];
+                if (image[i] > 150) ++bright;
+            }
+            return sum >= length * 9 && sum < length * 105 && bright < length / 8;
+        }
+
+        private sealed class Hit
+        {
+            internal double Score;
+            internal int Origin, Size;
+            internal float[] Model;
+            internal bool Multiple;
+        }
+
+        // Relax the old-frame test deliberately: dimming, moving or slightly
+        // resizing a glyph already on screen must not turn it into a new pick.
+        private static Hit Find(Icon icon, byte[] pixels, int width, int height, int basis, bool old, ref int budget)
+        {
+            int[] points = new int[width * height / 3];
+            int n = 0, light = old ? 84 : 144, stroke = old ? 68 : 112;
+            for (int i = 0; i < width * height; ++i)
+                if (pixels[i] >= light)
+                {
+                    if (n == points.Length) return null;
+                    points[n++] = i;
+                }
+            var hit = new Hit();
+            if (n < 5) return hit;
+            for (int size = Math.Max(15, basis / 55); size <= basis / 20 && size <= width; ++size)
+            {
+                byte[] tile = Resize(icon.Alpha, size);
+                int[] p = Probes(tile, size, width);
+                float[] model = Normalized(tile);
+                if (p == null || model == null) continue;
+                int last = (height - size) * width + width - size;
+                for (int i = 0; i < n; ++i)
+                {
+                    int start = points[i] - p[0];
+                    if (start < 0 || start > last || pixels[start] > 110 ||
+                        pixels[start + p[1]] < stroke || pixels[start + p[2]] < stroke ||
+                        pixels[start + p[3]] < stroke || pixels[start + p[4]] < stroke ||
+                        pixels[start + size - 1] > 110 || start % width > width - size) continue;
+                    // Reject broad uniformly illuminated regions before the full comparison.
+                    if (pixels[points[i]] - Math.Min(pixels[start],pixels[start + size - 1]) < (old ? 26 : 55)) continue;
+                    if (!Plausible(pixels,start,width,size,model,old)) continue;
+                    if (--budget <= 0) return null;
+                    double score = Correlation(pixels, start, width, size, model, old ? 11 : 30);
+                    if (old && score >= .74) { hit.Score = score; return hit; }
+                    if (score >= .86 && hit.Score >= .86 &&
+                        (Math.Abs(start % width - hit.Origin % width) > size / 3 ||
+                         Math.Abs(start / width - hit.Origin / width) > size / 3)) hit.Multiple = true;
+                    if (score > hit.Score)
+                    {
+                        hit.Score = score; hit.Origin = start; hit.Size = size; hit.Model = model;
+                    }
+                }
+            }
+            return hit;
+        }
+
+        internal string MatchNew(Bitmap crop, Size gameSize, string[] candidates, string[] held, byte[] before)
+        {
+            if (crop == null || before == null || gameSize.Height < 600 || gameSize.Height > 8640 ||
+                crop.Size != Area(gameSize).Size || candidates == null || candidates.Length < 3 || candidates.Length > 4) return null;
+            int scale = (gameSize.Height + 1199) / 1200;
+            int width = crop.Width / scale, height = crop.Height / scale, basis = gameSize.Height / scale;
+            if (width < 30 || width > 3200) return null;
+            int length = width * height;
+            if (before.Length != length + 8 || BitConverter.ToInt32(before, length) != gameSize.Width ||
+                BitConverter.ToInt32(before, length + 4) != gameSize.Height || !Usable(before, length)) return null;
+            var choices = new Dictionary<string, Icon>();
+            foreach (string id in candidates)
+            {
+                Icon icon;
+                if (String.IsNullOrEmpty(id) || !icons.TryGetValue(id, out icon) || !icon.BrightStrokes) return null;
+                foreach (Icon other in choices.Values)
+                    if (Dot(other.Feature, icon.Feature) >= .80) return null;
+                choices.Add(id, icon);
+            }
+            byte[] after = Gray(crop, scale, width, height);
+            if (!Usable(after, length)) return null;
+            string found = null;
+            Hit winner = null;
+            // Small glyphs generate more near matches on busy HUDs. Keep this
+            // bounded, and run only after an offer closes.
+            int budget = 16000;
+            foreach (var item in choices)
+            {
+                Hit hit = Find(item.Value, after, width, height, basis, false, ref budget);
+                if (hit == null || hit.Multiple) return null;
+                if (hit.Score < .86) continue;
+                if (winner != null || hit.Score < .945) return null;
+                winner = hit;
+                found = item.Key;
+            }
+            if (winner == null) return null;
+            Icon selected = choices[found];
+            foreach (string id in held ?? new string[0])
+            {
+                Icon prior;
+                if (String.IsNullOrEmpty(id) || !icons.TryGetValue(id, out prior) ||
+                    Dot(selected.Feature, prior.Feature) >= .80) return null;
+            }
+            Hit previous = Find(selected, before, width, height, basis, true, ref budget);
+            if (previous == null || previous.Score >= .74) return null;
+            // Require new, bright strokes over a previously quiet patch. This
+            // also vetoes a darkened version of the same icon at the same spot.
+            if (Correlation(before, winner.Origin, width, winner.Size, winner.Model, 4) > .45) return null;
+            int strokes = 0, fresh = 0;
+            for (int y = 0; y < winner.Size; ++y)
+                for (int x = 0; x < winner.Size; ++x)
+                {
+                    int pos = winner.Origin + y * width + x;
+                    if (after[pos] < 148 || winner.Model[y * winner.Size + x] <= 0) continue;
+                    ++strokes;
+                    if (before[pos] < 105 && after[pos] - before[pos] >= 70) ++fresh;
+                }
+            return strokes >= 8 && fresh * 5 >= strokes * 4 ? found : null;
+        }
+
+        // Delayed verification has no before-image. Require an unambiguous
+        // glyph across the full atlas as well as a single match in this offer.
+        internal string MatchPending(Bitmap crop, Size gameSize, string[] candidates, string[] held)
+        {
+            if (crop == null || gameSize.Height < 600 || gameSize.Height > 8640 ||
+                crop.Size != Area(gameSize).Size || candidates == null ||
+                candidates.Length == 0 || candidates.Length > 4) return null;
+            var choices = new Dictionary<string, Icon>();
+            bool possible = false;
+            foreach (string id in candidates)
+            {
+                Icon icon;
+                if (String.IsNullOrEmpty(id) || !icons.TryGetValue(id, out icon) ||
+                    !icon.BrightStrokes || choices.ContainsKey(id)) return null;
+                choices.Add(id, icon);
+                possible |= icon.Unique;
+            }
+            if (!possible) return null;
+            var known = new List<Icon>();
+            foreach (string id in held ?? new string[0])
+            {
+                Icon owned;
+                if (String.IsNullOrEmpty(id) || !icons.TryGetValue(id, out owned) || choices.ContainsKey(id)) return null;
+                known.Add(owned);
+            }
+            int scale = (gameSize.Height + 1199) / 1200;
+            int width = crop.Width / scale, height = crop.Height / scale, basis = gameSize.Height / scale;
+            if (width < 30 || width > 3200) return null;
+            byte[] image = Gray(crop, scale, width, height);
+            if (!Usable(image, image.Length)) return null;
+            int budget = 9000;
+            string found = null;
+            foreach (var item in choices)
+            {
+                Hit hit = Find(item.Value, image, width, height, basis, false, ref budget);
+                if (hit == null || hit.Multiple) return null;
+                if (hit.Score < .86) continue;
+                if (found != null || hit.Score < .95 ||
+                    !ClearWinner(item.Value, image, hit.Origin, width, hit.Size, hit.Score)) return null;
+                foreach (Icon owned in known)
+                    if (Dot(item.Value.Feature, owned.Feature) >= .80) return null;
+                foreach (var other in choices)
+                    if (other.Key != item.Key && Dot(item.Value.Feature, other.Value.Feature) >= .80) return null;
+                found = item.Key;
+            }
+            return found;
+        }
+
+        internal string Match(Bitmap crop, Size gameSize, string[] candidates)
+        {
+            if (crop == null || gameSize.Height < 600 || gameSize.Height > 8640 ||
+                crop.Size != Area(gameSize).Size || candidates == null || candidates.Length < 1 || candidates.Length > 4) return null;
+            var choices = new Dictionary<string, Icon>();
+            bool anyUnique = false;
+            foreach (string id in candidates)
+            {
+                if (String.IsNullOrEmpty(id)) continue;
+                Icon icon;
+                if (!icons.TryGetValue(id, out icon) || choices.ContainsKey(id)) return null;
+                choices.Add(id, icon);
+                anyUnique |= icon.Unique;
+            }
+            if (!anyUnique) return null;
+            int scale = Math.Max(1, (gameSize.Height + 1199) / 1200);
+            int width = crop.Width / scale, height = crop.Height / scale, basis = gameSize.Height / scale;
+            if (width < 30 || width > 3200) return null;
+            byte[] img = Gray(crop, scale, width, height);
+            int[] bright = new int[img.Length / 6];
+            int n = 0;
+            for (int i = 0; i < img.Length; ++i)
+                if (img[i] > 151)
+                {
+                    if (n == bright.Length) return null;
+                    bright[n++] = i;
+                }
+            if (n < 6) return null;
+            int budget = 9000;
+            string found = null;
+            foreach (var item in choices)
+            {
+                int bestSize = 0, bestOffset = 0;
+                double best = 0;
+                for (int size = Math.Max(15, basis / 55); size <= basis / 20 && size <= width; ++size)
+                {
+                    byte[] tile = Resize(item.Value.Alpha, size);
+                    int[] p = Probes(tile, size, width);
+                    float[] model = Normalized(tile);
+                    if (p == null || model == null) continue;
+                    int last = (height - size) * width + width - size;
+                    for (int i = 0; i < n; ++i)
+                    {
+                        int origin = bright[i] - p[0];
+                        if (origin < 0 || origin > last || img[origin] > 110 ||
+                            img[origin + p[1]] < 117 || img[origin + p[2]] < 117 ||
+                            img[origin + p[3]] < 117 || img[origin + p[4]] < 117 ||
+                            img[origin + size - 1] > 110 || origin % width > width - size) continue;
+                        if (!Plausible(img,origin,width,size,model,false)) continue;
+                        if (--budget == 0) return null;
+                        double score = Correlation(img, origin, width, size, model);
+                        if (score > best) { best = score; bestOffset = origin; bestSize = size; }
+                    }
+                }
+                if (best < .94) continue;
+                if (found != null || !ClearWinner(item.Value, img, bestOffset, width, bestSize, best)) return null;
+                found = item.Key;
+            }
+            return found;
+        }
+    }
+}

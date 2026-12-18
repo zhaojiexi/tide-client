@@ -1,0 +1,347 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Web.Script.Serialization;
+using Map = System.Collections.Generic.Dictionary<string,object>;
+
+namespace Tide
+{
+    internal sealed class OverlayOptions
+    {
+        public string hero { get; set; }
+        public int stage { get; set; }
+        public string[] held { get; set; }
+        public string[] candidates { get; set; }
+        public bool enabled { get; set; }
+        public bool bench { get; set; }
+        public bool panel { get; set; }
+        public bool cards { get; set; }
+        public int opacity { get; set; }
+        public bool manual { get; set; }
+        public int sessionRevision { get; set; }
+        public int gameRevision { get; set; }
+    }
+
+    // A snapshot is read once, away from the UI thread, and reused for all labels.
+    internal sealed class OverlayData
+    {
+        internal readonly Map Heroes, Augments, Items;
+        internal readonly string Day, Patch, SupplementDay;
+        internal readonly int Games;
+        internal readonly bool IconsCurrent;
+        internal OverlayData(string path)
+        {
+            var serializer = new JavaScriptSerializer { MaxJsonLength = 33554432, RecursionLimit = 48 };
+            var doc = (Map)serializer.DeserializeObject(File.ReadAllText(path));
+            Heroes = (Map)doc["heroes"]; Augments = (Map)doc["augments"]; Items = (Map)doc["items"];
+            Day = (string)doc["date"]; Patch = (string)doc["patch"]; Games = Convert.ToInt32(doc["matches"]);
+            // Public snapshots from older collectors lack these two optional tables.
+            // A newer patch must never inherit a previous patch's recommendations.
+            string bundled=Path.Combine(Program.SiteDirectory,"data","stats.json");
+            IconsCurrent=String.Equals(bundled,path,StringComparison.OrdinalIgnoreCase) ||
+                (string)((Map)serializer.DeserializeObject(File.ReadAllText(Path.Combine(Program.SiteDirectory,"data","manifest.json"))))["patch"]==Patch;
+            if (!String.Equals(bundled,path,StringComparison.OrdinalIgnoreCase) &&
+                Heroes.Values.Cast<Map>().Any(h=>!h.ContainsKey("spells") || !h.ContainsKey("starters"))) {
+                var original=(Map)serializer.DeserializeObject(File.ReadAllText(bundled));
+                if ((string)original["patch"]!=Patch) return;
+                var previous=(Map)original["heroes"];
+                foreach(string id in Heroes.Keys) {
+                    if (!previous.ContainsKey(id)) continue;
+                    var saved=(Map)previous[id];
+                    foreach(string key in new[]{"spells","starters"}) {
+                        if (Hero(id).ContainsKey(key) || !saved.ContainsKey(key)) continue;
+                        Hero(id)[key]=saved[key];
+                        SupplementDay=(string)original["date"];
+                    }
+                }
+            }
+        }
+        internal static string Id(object value) { return Convert.ToString(value, CultureInfo.InvariantCulture); }
+        internal static int Count(object value) { return Convert.ToInt32(value); }
+        internal static double Rate(object value) { return Convert.ToDouble(value); }
+        internal static string Pct(object value) { return (Rate(value) * 100).ToString("0.0", CultureInfo.InvariantCulture) + "%"; }
+        internal static string Short(object value)
+        {
+            int n = Count(value);
+            return n >= 10000 ? (n / 10000.0).ToString("0.#") + "万" : n.ToString("#,0");
+        }
+        internal Map Hero(string id) { return id != null && Heroes.ContainsKey(id) ? (Map)Heroes[id] : null; }
+        internal string Aug(string id) { return Augments.ContainsKey(id) ? (string)((Map)Augments[id])["name"] : "未知符文"; }
+        internal static IEnumerable<object[]> Rows(Map map, string field)
+        {
+            object value;
+            return map.TryGetValue(field, out value) && value is object[] ? ((object[])value).OfType<object[]>() : Enumerable.Empty<object[]>();
+        }
+        internal static IEnumerable<object[]> TopBoots(Map hero)
+        {
+            return Rows(hero,"boots").Where(row=>Count(row[2])>=10000)
+                .OrderByDescending(row=>Rate(row[1])).ThenByDescending(row=>Count(row[2])).Take(4);
+        }
+        internal object[] Card(string hero, string id, int round, out bool fallback)
+        {
+            fallback = false;
+            Map h = Hero(hero);
+            if (h == null || string.IsNullOrEmpty(id)) return null;
+            var rows = (Map)h["augments"];
+            if (!rows.ContainsKey(id)) return null;
+            var all = (object[])rows[id];
+            if (round > 0 && round < all.Length && all[round] != null) return (object[])all[round];
+            fallback = round > 0;
+            return (object[])all[0];
+        }
+        internal IEnumerable<string> Popular(string hero, int round)
+        {
+            var h = Hero(hero);
+            if (h == null) return Enumerable.Empty<string>();
+            return ((Map)h["augments"]).Keys.Select(id => {
+                bool fallback;
+                var row = Card(hero, id, round, out fallback);
+                return new { id, row, fallback };
+            }).Where(t => t.row != null && Count(t.row[1]) >= 1000)
+              .OrderBy(t => t.fallback).ThenByDescending(t => Rate(t.row[0])).Select(t => t.id);
+        }
+    }
+
+    internal sealed class OverlayArt : IDisposable
+    {
+        internal readonly OverlayData Data;
+        private readonly Bitmap tiles;
+        private readonly Dictionary<string,int> index;
+        internal static readonly Color Gold = Color.FromArgb(243,205,120), Mint = Color.FromArgb(112,235,207),
+            White = Color.FromArgb(240,244,249), Gray = Color.FromArgb(172,188,209), Dim = Color.FromArgb(133,153,178);
+        private static readonly Color Border = Color.FromArgb(92,120,149);
+        internal const int Width = 362, Height = 657;
+        internal static int PanelHeight(OverlayOptions opt)
+        {
+            int count=opt.held==null?0:Math.Min(6,opt.held.Length);
+            return 579+26*((count+1)/2);
+        }
+
+        internal OverlayArt(OverlayData data)
+        {
+            Data = data;
+            var dir = Path.Combine(Program.SiteDirectory, "assets");
+            tiles = new Bitmap(Path.Combine(dir, "overlay.png"));
+            index = new JavaScriptSerializer().Deserialize<Dictionary<string,int>>(File.ReadAllText(Path.Combine(dir, "overlay.json")));
+        }
+        public void Dispose() { tiles.Dispose(); }
+        internal static void Setup(Graphics g)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        }
+        internal static GraphicsPath Shape(float x,float y,float w,float h,float r)
+        {
+            float d=2*r;
+            var path = new GraphicsPath();
+            path.AddArc(x,y,d,d,180,90); path.AddArc(x+w-d,y,d,d,270,90);
+            path.AddArc(x+w-d,y+h-d,d,d,0,90); path.AddArc(x,y+h-d,d,d,90,90);
+            path.CloseFigure(); return path;
+        }
+        internal static void Box(Graphics g,float x,float y,float w,float h,float r,Color bg,Color stroke)
+        {
+            using (var path = Shape(x,y,w,h,r))
+            using (var fill = new SolidBrush(bg))
+            using (var edge = new Pen(stroke,1f))
+            {
+                g.FillPath(fill,path);
+                if (stroke.A != 0) g.DrawPath(edge,path);
+            }
+        }
+        internal static void Text(Graphics g,string text,float x,float y,float w,float h,float size,Color color,bool bold=false,int align=0)
+        {
+            using (var font=new Font("Microsoft YaHei UI",size,bold ? FontStyle.Bold : FontStyle.Regular,GraphicsUnit.Pixel))
+            using (var brush=new SolidBrush(color))
+            using (var fmt=new StringFormat { Alignment=(StringAlignment)align,LineAlignment=StringAlignment.Center,
+                Trimming=StringTrimming.EllipsisCharacter,FormatFlags=StringFormatFlags.NoWrap })
+                g.DrawString(text,font,brush,new RectangleF(x,y,w,h),fmt);
+        }
+        internal void Icon(Graphics g,string group,object id,float x,float y,float size,bool round=false)
+        {
+            int cell;
+            if (!index.TryGetValue(group+"/"+id,out cell))
+            {
+                Box(g,x,y,size,size,4,Color.FromArgb(35,51,72),Border);
+                Text(g,"·",x,y,size,size,13,White,true,1); return;
+            }
+            var state=g.Save();
+            using (var clip=Shape(x,y,size,size,round?size/2:Math.Min(5,size/5))) g.SetClip(clip,CombineMode.Intersect);
+            g.DrawImage(tiles,new RectangleF(x,y,size,size),new RectangleF(cell%24*52+1,cell/24*52+1,50,50),GraphicsUnit.Pixel);
+            g.Restore(state);
+        }
+        private static void Line(Graphics g,int y)
+        {
+            using(var pen=new Pen(Color.FromArgb(92,103,129,157))) g.DrawLine(pen,14,y,Width-14,y);
+        }
+        private static Bitmap Tile(int w,int h,float scale,Action<Graphics> draw)
+        {
+            var bitmap = new Bitmap((int)Math.Ceiling(w*scale),(int)Math.Ceiling(h*scale), PixelFormat.Format32bppPArgb);
+            using (var g=Graphics.FromImage(bitmap)) { Setup(g); g.ScaleTransform(scale,scale); draw(g); }
+            return bitmap;
+        }
+        internal Bitmap Dock(string hero,float scale,string feedback=null)
+        {
+            int extra=string.IsNullOrEmpty(feedback)?0:137;
+            return Tile(50+extra,50,scale,g=>{
+                if(extra>0){
+                    Box(g,1,8,129,34,9,Color.FromArgb(242,12,26,37),Color.FromArgb(58,124,122));
+                    Text(g,feedback,3,8,125,34,13,Mint,true,1);
+                    g.TranslateTransform(extra,0);
+                }
+                Box(g,1,1,48,48,13,Color.FromArgb(225,13,21,33),Gold);
+                if (Data.Hero(hero)!=null) Icon(g,"heroes",hero,6,6,38,true);
+                else Text(g,"潮",1,1,48,48,20,Mint,true,1);
+                Box(g,37,37,10,10,5,Mint,Color.FromArgb(13,21,33));
+            });
+        }
+        internal static Bitmap RescanTile(float scale)
+        {
+            return Tile(94,27,scale,g=>{
+                Box(g,1,1,92,25,6,Color.FromArgb(19,56,61),Color.FromArgb(54,127,124));
+                using(var pen=new Pen(Mint,1.5f)){
+                    g.DrawArc(pen,11,8,11,11,-30,300);
+                    g.DrawLines(pen,new[]{new Point(18,6),new Point(22,11),new Point(16,11)});
+                }
+                Text(g,"重新识别",25,0,62,27,13,Mint,true,1);
+            });
+        }
+        internal Bitmap Bench(string hero,bool big,float scale)
+        {
+            var h=Data.Hero(hero);
+            return Tile(big?134:80,big?38:27,scale,g=>{
+                int w=big?134:80, ht=big?38:27;
+                Box(g,1,1,w-2,ht-2,6,Color.FromArgb(240,12,20,30),Color.FromArgb(117,162,180));
+                if(h==null) return;
+                Text(g,(string)h["tier"],4,0,big?38:20,ht,big?18:13,Gold,true,1);
+                Text(g,OverlayData.Pct(h["win"]),big?37:22,0,big?90:55,ht,big?18:13,White,true,1);
+            });
+        }
+        internal Bitmap Badge(string hero,string id,OverlayOptions opt,float scale)
+        {
+            bool fallback;
+            object[] row=Data.Card(hero,id,opt.stage,out fallback);
+            var h=Data.Hero(hero);
+            string[] held=opt.held??new string[0];
+            var pair=h==null?null:OverlayData.Rows(h,"pairs").Where(r=>
+                (r[0].ToString()==id && held.Contains(r[1].ToString())) || (r[1].ToString()==id && held.Contains(r[0].ToString())))
+                .OrderByDescending(r=>OverlayData.Count(r[3])).FirstOrDefault();
+            int height=pair==null?51:73;
+            return Tile(190,height,scale,g=>{
+                Box(g,1,1,188,height-2,8,Color.FromArgb(240,10,19,29),Color.FromArgb(123,181,183));
+                if(row==null) { Text(g,"暂无统计",4,0,182,height,15,Gray,true,1);return; }
+                string stage=opt.stage==0||fallback?"综合":"第 "+opt.stage+" 轮";
+                string n=OverlayData.Short(row[1])+" 场";
+                Text(g,OverlayData.Pct(row[0]),8,1,94,29,20,Mint,true,1);
+                Text(g,n,98,4,85,24,12,White,false,1);
+                Text(g,stage+"  ·  "+Data.Aug(id),6,26,178,21,12,Gray,false,1);
+                if(pair!=null) Text(g,"搭配 "+OverlayData.Pct(pair[2])+"  ·  "+OverlayData.Short(pair[3])+" 场",6,47,178,22,12,Gold,true,1);
+            });
+        }
+        private void Equipment(Graphics g,int y,string label,IEnumerable<object[]> rows)
+        {
+            Text(g,label,14,y,73,27,12,Gray,true);
+            int i=0;
+            foreach(var r in rows.Take(4)) {
+                int x=86+i++*67;
+                Icon(g,"items",r[0],x,y+3,21);
+                Text(g,OverlayData.Pct(r[1]),x+22,y,44,27,11,White);
+            }
+            if(i==0) Text(g,"暂无记录",86,y,150,27,12,Dim);
+        }
+        internal Bitmap Panel(string hero,OverlayOptions opt,float scale)
+        {
+            var h=Data.Hero(hero);
+            if(h==null) return Tile(304,84,scale,g=>{
+                Box(g,1,1,302,82,11,Color.FromArgb(234,16,19,24),Border);
+                Text(g,"正在确认本局英雄",16,9,270,30,16,Gold,true);
+                Text(g,"可在潮汐海斗主窗口手动切换英雄",16,41,275,26,13,Gray);
+            });
+            int height=PanelHeight(opt);
+            return Tile(Width,height,scale,g=>{
+                int alpha=opt.opacity==0?146:opt.opacity==2?255:221;
+                Box(g,1,1,Width-2,height-2,12,Color.FromArgb(alpha,16,19,27),Color.FromArgb(160,119,136,160));
+                Icon(g,"heroes",hero,15,14,48,true);
+                Text(g,h["name"].ToString(),72,10,145,26,17,Gold,true);
+                Text(g,h["tier"]+"  ·  第 "+h["rank"]+"/"+Data.Heroes.Count,215,10,131,26,13,Gold,true,2);
+                Text(g,h["title"]+"  ·  出场 "+OverlayData.Pct(h["pick"]),72,34,198,23,12,Gray);
+                Text(g,OverlayData.Pct(h["win"]),264,33,83,25,16,Mint,true,2);
+                Line(g,73);
+                Text(g,"召唤师技能",14,80,76,28,12,Gray,true);
+                var spells=OverlayData.Rows(h,"spells").OrderByDescending(t=>OverlayData.Count(t[2])).ToList();
+                var chosen=spells.Where(r=>r.Length>3 && OverlayData.Rate(r[3])>=.03 && OverlayData.Count(r[2])>=1000).Take(2).ToList();
+                if(chosen.Count==0 && spells.Count>0) chosen.Add(spells[0]);
+                int sx=92;
+                foreach(var group in chosen){
+                    foreach(var id in (object[])group[0]) {Icon(g,"spells",id,sx,83,22); sx+=24;}
+                    Text(g,OverlayData.Pct(group[1]),sx+3,80,65,28,13,White);sx+=78;
+                }
+                if(sx==92) Text(g,"本批次暂无记录",92,80,220,28,12,Dim);
+                var items=OverlayData.Rows(h,"items").OrderByDescending(r=>OverlayData.Count(r[2])).ToList();
+                Equipment(g,114,"常出装备",items);
+                Equipment(g,145,"高胜率装备",items.Skip(4).Where(r=>OverlayData.Count(r[2])>=10000).OrderByDescending(r=>OverlayData.Rate(r[1])));
+                Line(g,181);
+                Text(g,"核心三件",14,189,74,26,12,Gray,true);
+                int y=190;
+                foreach(var route in OverlayData.Rows(h,"builds").OrderByDescending(r=>OverlayData.Count(r[2])).Take(3)){
+                    int x=88;
+                    foreach(var id in (object[])route[0]){ Icon(g,"items",id,x,y,24); if(x<164) Text(g,"›",x+25,y,13,24,14,Dim,false,1); x+=38; }
+                    Text(g,OverlayData.Pct(route[1]),197,y,65,25,13,Mint,true,1);
+                    Text(g,OverlayData.Short(route[2])+" 场",255,y,91,25,12,Gray,false,2);
+                    y+=29;
+                }
+                Equipment(g,280,"高胜率鞋子",OverlayData.TopBoots(h));
+                Text(g,"出门装",14,311,74,27,12,Gray,true);
+                var start=OverlayData.Rows(h,"starters").OrderByDescending(r=>OverlayData.Count(r[2])).FirstOrDefault();
+                if (start!=null){
+                    int x=87;
+                    foreach(var id in ((object[])start[0]).Take(6)) {Icon(g,"items",id,x,313,22);x+=25;}
+                    Text(g,OverlayData.Pct(start[1]),x+3,311,66,27,13,White);
+                } else Text(g,"本批次暂无记录",88,311,160,27,12,Dim);
+                Text(g,"技能加点",14,342,74,27,12,Gray,true);
+                var skills=OverlayData.Rows(h,"skills").OrderByDescending(r=>OverlayData.Count(r[3])>=1000).ThenByDescending(r=>OverlayData.Rate(r[2])).FirstOrDefault();
+                if(skills!=null) {
+                    Text(g,"主 "+skills[0]+"   ›   副 "+skills[1],86,341,111,27,14,Gold,true);
+                    Text(g,OverlayData.Pct(skills[2]),197,341,65,27,13,Mint,true,1);
+                    Text(g,OverlayData.Short(skills[3])+" 场",255,341,91,27,12,Gray,false,2);
+                }
+                Line(g,377);
+                Text(g,"海克斯胜率",14,385,87,24,13,White,true);
+                Text(g,opt.stage>0?"第 "+opt.stage+" 轮 · 缺失看综合":"综合 · 全分段",100,385,146,24,11,Gray);
+                if(!opt.cards)Text(g,"选牌标注已关",246,385,102,24,11,Dim,false,2);
+                y=414;
+                foreach(var id in Data.Popular(hero,opt.stage).Take(3)){
+                    bool fallback; var stat=Data.Card(hero,id,opt.stage,out fallback);
+                    Icon(g,"augments",id,15,y,22);
+                    Text(g,Data.Aug(id)+(fallback?" · 综合":""),44,y,157,22,12,White);
+                    Text(g,OverlayData.Pct(stat[0]),197,y,65,22,13,Mint,true,1);
+                    Text(g,OverlayData.Short(stat[1])+" 场",255,y,91,22,12,Gray,false,2);
+                    y+=27;
+                }
+                Line(g,504);
+                var held=(opt.held??new string[0]).Take(6).ToArray();
+                Text(g,"本局已拿符文",14,509,104,24,13,White,true);
+                Text(g,held.Length+" / 6",115,509,50,24,12,Mint,true);
+                string note=!Data.IconsCurrent || !opt.cards || !opt.enabled?"主窗口手动添加":
+                    held.Length==0?"待确认 · 可手动添加":"主窗口可补记或移除";
+                Text(g,note,158,509,190,24,11,Gray,false,2);
+                for(int i=0;i<held.Length;i++){
+                    int tx=15+(i%2)*170,ty=535+(i/2)*26;
+                    Icon(g,"augments",held[i],tx,ty,21);
+                    Text(g,Data.Aug(held[i]),tx+26,ty,141,21,12,White);
+                }
+                Line(g,height-40);
+                Text(g,Data.Patch+"  ·  "+Data.Day+"  ·  "+OverlayData.Short(Data.Games)+" 局",14,height-35,235,26,11,Gray);
+                string source=Data.SupplementDay==null?"ARAMKit":"召唤/出门 "+Data.SupplementDay.Substring(5);
+                Text(g,source,226,height-35,120,26,11,Dim,true,2);
+            });
+        }
+    }
+}

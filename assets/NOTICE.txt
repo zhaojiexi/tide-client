@@ -5,3 +5,6 @@
 https://game.gtimg.cn/images/lol/act/img/champion/
 https://game.gtimg.cn/images/lol/act/img/rune/
 https://game.gtimg.cn/images/lol/act/img/item/
+https://game.gtimg.cn/images/lol/act/img/spell/
+
+召唤师技能图标来自上述腾讯公开资料。浮窗图集与头像匹配特征由本地游戏图标生成。

@@ -2,26 +2,40 @@
 param(
     [string]$ContentRoot,
     [string]$OutputDirectory,
+    [switch]$Desktop,
     [switch]$Launch
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-if (-not $ContentRoot) { $ContentRoot = $PSScriptRoot }
-if (-not $OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot 'bin' }
+$project = Split-Path -LiteralPath $PSScriptRoot
+if ($Desktop -and $OutputDirectory) { throw '-Desktop and -OutputDirectory are mutually exclusive.' }
+if (-not $ContentRoot) { $ContentRoot = $project }
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $project 'bin' }
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-$version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'VERSION') -Raw).Trim()
+$version = (Get-Content -LiteralPath (Join-Path $project 'VERSION') -Raw).Trim()
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'VERSION must contain major.minor.patch' }
 $root = (Resolve-Path -LiteralPath $ContentRoot).Path.TrimEnd('\')
 $buildRoot = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
-$package = Join-Path $PSScriptRoot 'vendor\webview2.nupkg'
+$package = Join-Path $project 'vendor\webview2.nupkg'
 $sdkHash = 'CE932A5FC2E49A050839434EEC3D31F8FF0B7CB8E2FFCC79CB541B256F4B1F2B'
 $appName = -join [char[]](0x6F6E,0x6C50,0x6D77,0x6597)
-$dest = Join-Path $buildRoot "$appName.exe"
+$installRoot = if ($Desktop) { $project } else { $buildRoot }
+$dest = Join-Path $installRoot "$appName.exe"
 $stamp = Join-Path $buildRoot 'build-state.txt'
 $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+
+function Assert-TideDestination {
+    if (-not [IO.File]::Exists($dest)) { return }
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($dest)
+    if (-not $info.FileVersion) { throw "Cannot verify the existing executable version. Kept $dest" }
+    $installed = [Version]::new($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart)
+    if ($installed -gt [Version]"$version.0") {
+        throw "Refusing to replace newer client $installed with $version. Kept $dest"
+    }
+}
 
 function Get-TideFileDigest {
     param([string]$Path)
@@ -81,13 +95,13 @@ namespace TideBuild {
             return
         }
     }
-    $launched = Start-Process -FilePath $dest -WorkingDirectory $buildRoot -WindowStyle Normal -PassThru
+    $launched = Start-Process -FilePath $dest -WorkingDirectory $installRoot -WindowStyle Normal -PassThru
     Write-Output "Started client process $($launched.Id)."
 }
 
-# Serialize rapid double-clicks for this output directory only.
+# Desktop and release builds share the same cache and staging directory.
 $lockHash = [Security.Cryptography.SHA256]::Create()
-try { $key = [BitConverter]::ToString($lockHash.ComputeHash([Text.Encoding]::UTF8.GetBytes($dest.ToUpperInvariant()))) }
+try { $key = [BitConverter]::ToString($lockHash.ComputeHash([Text.Encoding]::UTF8.GetBytes($stamp.ToUpperInvariant()))) }
 finally { $lockHash.Dispose() }
 $gate = [Threading.Mutex]::new($false, "Local\TideBuild-$key")
 $held = $false
@@ -96,6 +110,7 @@ try {
     try { $held = $gate.WaitOne(30000) }
     catch [Threading.AbandonedMutexException] { $held = $true }
     if (-not $held) { throw 'Another build is still running. Try again shortly.' }
+    Assert-TideDestination
     $stage = (New-Item -ItemType Directory -Path (Join-Path $buildRoot ([Guid]::NewGuid().ToString('N')))).FullName
     if ((Get-TideFileDigest $package) -ne $sdkHash) {
         throw 'Unexpected WebView2 SDK package. Verify the SDK before updating the pinned SHA-256.'
@@ -133,17 +148,18 @@ try {
         Add-SiteFile (Join-Path $stage 'NOTICE.txt') 'LICENSES/WebView2/NOTICE.txt'
     } finally { $site.Dispose() }
 
-    $icon = Join-Path $PSScriptRoot 'app.ico'
-    $sources = (Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'native') -Filter '*.cs' -File | Sort-Object Name).FullName
+    $icon = Join-Path $project 'app.ico'
+    $sources = (Get-ChildItem -LiteralPath (Join-Path $project 'native') -Filter '*.cs' -File | Sort-Object Name).FullName
     # Framework csc gives each EXE a new build ID. Compare actual build inputs instead.
     $parts = @($version, $sdkHash, (Get-TideFileDigest $archive), (Get-TideFileDigest $PSCommandPath),
-        (Get-TideFileDigest (Join-Path $PSScriptRoot 'native\update-key.xml')))
+        (Get-TideFileDigest (Join-Path $project 'native\update-key.xml')))
     if (Test-Path -LiteralPath $icon) { $parts += Get-TideFileDigest $icon }
     foreach ($source in $sources) { $parts += Get-TideFileDigest $source }
     $inputKey = $parts -join '|'
     if ($Launch -and [IO.File]::Exists($dest) -and [IO.File]::Exists($stamp)) {
         $previous = [IO.File]::ReadAllLines($stamp)
         if ($previous.Length -eq 2 -and $previous[0] -ceq $inputKey -and $previous[1] -ceq (Get-TideFileDigest $dest)) {
+            Write-Output "Client: $dest"
             Open-TideWindow
             return
         }
@@ -164,7 +180,12 @@ using System.Reflection;
         '/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll',
         '/reference:System.Net.Http.dll','/reference:System.Web.Extensions.dll',
         "/resource:$archive,site.zip", "/resource:$stage\WebView2Loader.dll,WebView2Loader.dll",
-        "/resource:$PSScriptRoot\native\update-key.xml,update-key.xml")
+        "/resource:$project\native\update-key.xml,update-key.xml")
+    $compilerArgs += '/reference:System.Runtime.dll'
+    $compilerArgs += '/reference:System.Runtime.WindowsRuntime.dll'
+    foreach ($name in @('Foundation','Globalization','Graphics','Media','Storage')) {
+        $compilerArgs += "/reference:$env:WINDIR\System32\WinMetadata\Windows.$name.winmd"
+    }
     foreach ($kind in @('Core','WinForms')) {
         $name = "Microsoft.Web.WebView2.$kind.dll"
         $compilerArgs += "/reference:$stage\$name"
@@ -176,6 +197,7 @@ using System.Reflection;
     & $compiler @compilerArgs
     if ($LASTEXITCODE -ne 0) { throw "C# compilation failed ($LASTEXITCODE)." }
     $newHash = Get-TideFileDigest $executable
+    Assert-TideDestination
     if ($Launch) {
         # Only ask the window using this exact output path to close, after compilation succeeds.
         foreach ($old in @(Get-TideWindows)) {
@@ -188,6 +210,8 @@ using System.Reflection;
     }
     if ([IO.File]::Exists($dest)) {
         for ($attempt = 0; $attempt -lt 12; $attempt++) {
+            # A running client may have updated itself while the compiler was busy.
+            Assert-TideDestination
             try {
                 [IO.File]::Replace($executable, $dest, (Join-Path $stage 'previous.exe'))
                 break
@@ -198,7 +222,7 @@ using System.Reflection;
         }
     } else { [IO.File]::Move($executable, $dest) }
     [IO.File]::WriteAllLines($stamp, [string[]]@($inputKey, $newHash))
-    Get-Item -LiteralPath $dest | Select-Object FullName,Length
+    Write-Output "Client: $dest"
     if ($Launch) { Open-TideWindow }
 } finally {
     if ($held) { $gate.ReleaseMutex() }

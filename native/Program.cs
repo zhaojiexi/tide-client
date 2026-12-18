@@ -40,9 +40,12 @@ namespace Tide
                     if (RolledBack) ReleaseUpdater.CleanHelper(args[1], true);
                 }
                 SmokeTest = args.Length > 0 && args[0] == "--smoke-test";
+                var local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                var preview=Path.Combine(local,"TideMayhemPreview");
+                // Keep an existing overlay profile, including explicit offline choices.
                 AppHome = SmokeTest
                     ? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "smoke-profile")
-                    : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TideMayhem");
+                    : Directory.Exists(preview) ? preview : Path.Combine(local,"TideMayhem");
                 Directory.CreateDirectory(AppHome);
                 if (SmokeTest)
                 {
@@ -69,9 +72,29 @@ namespace Tide
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static int RunWindow()
         {
+            if(SmokeTest) return ShowWindow(null);
+            bool first;
+            using(var activate=new EventWaitHandle(false,EventResetMode.AutoReset,
+                @"Local\TideMayhemPreview.Activate",out first))
+            {
+                if(!first){activate.Set();return 0;}
+                return ShowWindow(activate);
+            }
+        }
+
+        private static int ShowWindow(EventWaitHandle activate)
+        {
             using (var window = new MainWindow())
             {
-                Application.Run(window);
+                RegisteredWaitHandle listener=null;
+                if(activate!=null)window.Shown+=delegate {
+                    listener=ThreadPool.RegisterWaitForSingleObject(activate,delegate {
+                        try { window.BeginInvoke(new Action(window.Reopen)); }
+                        catch(InvalidOperationException) { /* The window just closed. */ }
+                    },null,Timeout.Infinite,false);
+                };
+                try { Application.Run(window); }
+                finally { if(listener!=null)listener.Unregister(null); }
                 return window.ExitCode;
             }
         }
