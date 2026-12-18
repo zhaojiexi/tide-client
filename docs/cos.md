@@ -1,0 +1,24 @@
+# 腾讯云 COS 部署与验证
+
+本项目把国内下载放在单个存储桶的 `tide/` 目录。用户拿到固定的 `/tide/Tide.zip` 地址后，解压并双击「潮汐海斗.exe」即可。第一次发布前该地址可能尚无文件。
+
+## 首次配置
+
+1. 在 [COS 控制台](https://console.cloud.tencent.com/cos/bucket) 创建私有读写的标准存储桶。只需单 AZ，不要求自定义域名或 CDN。把默认域名写入根目录 `cos-domain.txt`，仅保留主机名。客户端构建和同步程序共用该配置。更换桶后要重新发布客户端。
+2. 在仓库根目录运行 `python scripts/cos_publish.py --policies bin/cos`。该命令离线生成两份不同的策略。进入存储桶的「权限管理」→「Policy 权限设置」→「JSON」，应用 `bucket-read.json`。若已有策略，请合并其中的 statement，保留原有授权。匿名用户只允许下载 `tide/*`，不授予列表、上传和删除。
+3. 在 [CAM 策略](https://console.cloud.tencent.com/cam/policy) 按策略语法新建 `TideCosPublish`，使用 `cam-publish.json`。创建仅编程访问的子用户，只关联此策略。该子用户只需读取和上传 `tide/*` 下的对象。不要使用主账号密钥。
+4. 在 [客户端仓库的 Actions Secrets](https://github.com/zhaojiexi/tide-client/settings/secrets/actions) 添加 `TIDE_COS_SECRET_ID` 和 `TIDE_COS_SECRET_KEY`，分别保存该子用户的 SecretId、SecretKey。不得将值写入工作流、配置文件、日志或聊天。数据仓库无须二次配置。
+5. 在 [Sync Tencent COS](https://github.com/zhaojiexi/tide-client/actions/workflows/cos.yml) 选择 main，点击 Run workflow。首次执行不勾选 repair。缺少任一密钥时任务只会显示跳过提示，请查看日志内的 Verified 记录。
+
+## 更新顺序
+
+- 工作流在正式 Release 发布时和每小时第 47 分钟触发，也可以手动运行。GitHub 定时任务可能延后。仅推送源码不会打包、签名或发布 EXE。签名私钥始终保留在发布电脑。
+- 统计来自 `tide-data` 主分支，并与客户端内置统计按版本、日期和批次择新。提交前验证文件长度、SHA-256 和数据结构。正文压缩后存为 `tide/data/<sha256>.json`，服务端标注 gzip。先验证匿名下载，再更新 `tide/data/manifest.json`。同批次内容改变须递增采集修订号。
+- 客户端只镜像 0.1.7 起已签名的正式发布。工作流校验公开清单签名、版本、EXE 长度与 SHA-256，按顺序上传版本目录内的程序、固定 ZIP、`tide/releases/tide-update.json`。旧版或未发布的本地构建不会被自动分发。
+- 同批次不会重复上传。若正文被误删而清单仍在，勾选 repair 手动重发。无需向发布用户授予删除或列举存储桶权限。
+
+## 验收与费用
+
+用无痕窗口下载 ZIP，核实其中的程序版本和哈希与正式发布一致。检查数据清单日期，确认首页能读取新统计，关闭后重开仍可用。镜像尚未同步时，客户端可能显示上一次同步的批次。
+
+公网下载和请求会产生费用。建议设置流量告警和账单预算，并查看 [腾讯云定价](https://buy.cloud.tencent.com/price/cos)。告警不会自动停止计费。公开目录内只能放可公开分发的文件。

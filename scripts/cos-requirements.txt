@@ -1,0 +1,2 @@
+cos-python-sdk-v5==1.9.47
+cryptography==51.0.1

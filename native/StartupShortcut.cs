@@ -6,8 +6,8 @@ using System.Text;
 
 namespace Tide
 {
-    // A visible, per-user Start Menu shortcut. No machine-wide settings and no
-    // stored preference: read the actual shortcut whenever Settings is opened.
+    // Read the current user's actual shortcut for Settings. The marker records
+    // only that we already offered the default, never the current on/off state.
     internal sealed class StartupShortcut
     {
         private const string Description = "登录 Windows 时启动潮汐海斗（局内版）";
@@ -23,6 +23,16 @@ namespace Tide
         }
 
         internal bool Enabled { get { return Target() != null; } }
+        internal bool EnableOnce(string marker)
+        {
+            if (File.Exists(marker)) return false;
+            // Claim the first run before making any change. Never restore an item
+            // removed by the user in Windows, even after an in-place upgrade.
+            using (File.Open(marker, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+            if (Enabled) return false;
+            SetEnabled(true);
+            return true;
+        }
         internal bool DifferentCopy { get {
             var target = Target();
             return target != null && !String.Equals(target, executable, StringComparison.OrdinalIgnoreCase);

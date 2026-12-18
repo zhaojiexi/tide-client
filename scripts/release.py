@@ -13,6 +13,7 @@ import sys
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from tide_zip import build_zip
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,8 +85,9 @@ def local_build():
     require(meta.get("version") == version and meta.get("size") == len(exe)
             and str(meta.get("sha256")).lower() == digest, "签名清单版本、大小或 SHA-256 不符。")
     require(isinstance(meta.get("signature"), str) and meta["signature"].strip(), "缺少更新签名。")
-    checksum = f"{digest}  {ASSET}\n".encode("ascii")
-    return version, {ASSET: exe, "SHA256SUMS.txt": checksum, UPDATE: manifest}
+    archive = build_zip(exe)
+    checksum = f"{digest}  {ASSET}\n{sha256(archive)}  Tide.zip\n".encode("ascii")
+    return version, {ASSET: exe, "Tide.zip": archive, "SHA256SUMS.txt": checksum, UPDATE: manifest}
 
 
 def credential():

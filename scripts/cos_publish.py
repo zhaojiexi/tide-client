@@ -1,0 +1,211 @@
+"""Publish only validated public Tide artifacts. No credential is embedded in the app."""
+import argparse
+import gzip
+import hashlib
+import json
+import os
+import re
+import sys
+from contextlib import closing
+from datetime import date
+from http.client import HTTPSConnection
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+HOST = re.compile(r"([a-z0-9][a-z0-9-]{0,49}-([0-9]{5,15}))\.cos\.([a-z]{2}-[a-z0-9-]{2,32})\.myqcloud\.com")
+PREFIX = "tide/"
+DATA = "data/manifest.json"
+RELEASE = "releases/tide-update.json"
+EXE = "TideMayhem-win-x64.exe"
+
+
+def bucket(host):
+    match = HOST.fullmatch(host)
+    if not match or len(host) > 128 or len(match[1]) > 63:
+        raise ValueError("Expected the default public COS bucket domain, without path or credentials")
+    return match.groups()
+
+
+def policies(host):
+    name, appid, region = bucket(host)
+    # The bucket editor uses appid/, while the CAM policy analyzer requires
+    # uid/ for the same numeric APPID. Do not substitute the user's UIN.
+    resource = f"qcs::cos:{region}:{{owner}}/{appid}:{name}/{PREFIX}*"
+    public = {"effect": "allow", "action": ["name/cos:GetObject"],
+              "resource": [resource.format(owner="appid")],
+              "principal": {"qcs": ["qcs::cam::anyone:anyone"]}}
+    publisher = {"effect": "allow", "action": ["name/cos:GetObject", "name/cos:PutObject"],
+                 "resource": [resource.format(owner="uid")]}
+    return {name: {"version": "2.0", "statement": [rule]}
+            for name, rule in (("bucket-read", public), ("cam-publish", publisher))}
+
+
+class Cos:
+    def __init__(self, host):
+        from qcloud_cos import CosConfig, CosS3Client
+        self.name, _, region = bucket(host)
+        self.host = host
+        sid = os.environ.get("TIDE_COS_SECRET_ID", "").strip()
+        key = os.environ.get("TIDE_COS_SECRET_KEY", "").strip()
+        if not sid or not key:
+            raise RuntimeError("Set both repository Actions secrets before publishing")
+        self.client = CosS3Client(CosConfig(SecretId=sid, SecretKey=key, Region=region,
+                                            Scheme="https", AllowRedirects=False, Timeout=30))
+
+    def current(self, key):
+        from qcloud_cos.cos_exception import CosServiceError
+        try:
+            obj = self.client.get_object(Bucket=self.name, Key=PREFIX + key)
+        except CosServiceError as error:
+            if error.get_status_code() == 404 and error.get_error_code() == "NoSuchKey":
+                return None
+            raise
+        with closing(obj["Body"].get_raw_stream()) as stream:
+            raw = stream.read(32769)
+        if len(raw) > 32768:
+            raise ValueError("Oversize COS manifest")
+        return raw
+
+    def put(self, key, body, *, compressed=False):
+        fixed = key in {DATA, RELEASE, "Tide.zip"}
+        content = {"ContentType": "application/json" if key.endswith(".json") else "application/octet-stream",
+                   "CacheControl": "no-cache, max-age=0, must-revalidate" if fixed else "public, max-age=31536000, immutable"}
+        if compressed:
+            content["ContentEncoding"] = "gzip"
+        if key == "Tide.zip":
+            content.update(ContentType="application/zip", ContentDisposition='attachment; filename="Tide.zip"')
+        self.client.put_object(Bucket=self.name, Key=PREFIX + key, Body=body, EnableMD5=True, **content)
+        # Check unauthenticated access, not just the publisher's permissions.
+        # Only read the first byte of large files to avoid recurring egress.
+        small = key in {DATA, RELEASE}
+        with closing(HTTPSConnection(self.host, timeout=15)) as conn:
+            headers = {"Cache-Control": "no-cache"}
+            if not small:
+                headers["Range"] = "bytes=0-0"
+            conn.request("GET", "/" + PREFIX + key, headers=headers)
+            with conn.getresponse() as resp:
+                if small:
+                    ok = resp.status == 200 and resp.read(len(body) + 1) == body
+                else:
+                    ok = (resp.status == 206 and resp.read(2) == body[:1]
+                          and resp.getheader("Content-Range") == f"bytes 0-0/{len(body)}")
+                if not ok:
+                    raise RuntimeError(f"Public download check failed for {key} (HTTP {resp.status})")
+        print("Verified", key, len(body), "bytes")
+
+
+def rank(doc):
+    if (doc["schema"] != 1 or doc["file"] != "stats.json" or
+            not re.fullmatch(r"[0-9]{1,5}\.[0-9]{1,5}", doc["patch"]) or
+            not re.fullmatch(r"[0-9a-f]{64}", doc["sha256"]) or
+            not all(type(doc[k]) is int and doc[k] >= 0 for k in ("build", "publicSeq", "size"))
+            or not 0 < doc["size"] <= 32 * 1024 * 1024):
+        raise ValueError("Invalid snapshot manifest")
+    return (tuple(map(int, doc["patch"].split("."))), date.fromisoformat(doc["date"]),
+            date.fromisoformat(doc["publicDate"]), doc["build"], doc["publicSeq"])
+
+
+def snapshot(directory):
+    raw = (directory / "manifest.json").read_bytes()
+    if len(raw) > 32768:
+        raise ValueError("Oversize data manifest")
+    doc = json.loads(raw)
+    rank(doc)
+    path = directory / "stats.json"
+    if path.stat().st_size != doc["size"]:
+        raise ValueError("Snapshot size mismatch")
+    body = path.read_bytes()
+    if hashlib.sha256(body).hexdigest() != doc["sha256"]:
+        raise ValueError("Snapshot SHA-256 mismatch")
+    stats = json.loads(body)
+    if (any(stats[k] != doc[k] for k in ("schema", "patch", "date", "publicDate", "build", "publicSeq"))
+            or not all(isinstance(stats[k], dict) and stats[k] for k in ("heroes", "augments", "items"))
+            or type(stats["matches"]) is not int or stats["matches"] <= 0):
+        raise ValueError("Snapshot content mismatch")
+    return doc, raw, body
+
+
+def publish_data(store, directory, repair=False):
+    upstream = snapshot(directory)
+    bundled = snapshot(ROOT / "data")
+    # Some local builds carry a newer collector revision of the same ARAMKit
+    # batch. Never replace that snapshot with a less complete copy.
+    doc, raw, body = max((upstream, bundled), key=lambda item: rank(item[0]))
+    old = store.current(DATA)
+    if old is not None:
+        prior = json.loads(old)
+        if rank(prior) > rank(doc):
+            raise ValueError("Refusing to decrease the published data batch")
+        if rank(prior) == rank(doc):
+            if prior["sha256"] != doc["sha256"]:
+                raise ValueError("Conflicting snapshot; increase the collector revision first")
+            if not repair:
+                print("Statistics already current", doc["date"])
+                return
+    store.put("data/" + doc["sha256"] + ".json", gzip.compress(body, compresslevel=6, mtime=0), compressed=True)
+    store.put(DATA, raw)
+
+
+def publish_release(store, release, repair=False):
+    if release is None:
+        print("No signed COS-capable stable release yet. Leaving the ZIP and client channel untouched.")
+        return
+    old = store.current(RELEASE)
+    if old is not None:
+        previous = json.loads(old)
+        if tuple(map(int, previous["version"].split("."))) > tuple(map(int, release.version.split("."))):
+            raise ValueError("Refusing to downgrade the public release")
+        if previous["version"] == release.version:
+            if previous["sha256"] != release.sha256:
+                raise ValueError("Version already published with a different executable")
+            if not repair and old == release.manifest:
+                print("Client already current", release.version)
+                return
+    exe, archive = release.download()
+    store.put(f"releases/v{release.version}/{EXE}", exe)
+    store.put("Tide.zip", archive)
+    store.put(RELEASE, release.manifest)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data", type=Path, help="Directory from the tide-data checkout")
+    parser.add_argument("--publish", action="store_true", help="Perform real writes to the configured bucket")
+    parser.add_argument("--repair", action="store_true", help="Re-send the current version even when manifests match")
+    parser.add_argument("--policies", type=Path, help="Export the two scoped console policies without connecting")
+    args = parser.parse_args()
+    host = (ROOT / "cos-domain.txt").read_text("utf-8-sig").strip()
+    if args.policies:
+        docs = policies(host)
+        args.policies.mkdir(exist_ok=True, parents=True)
+        for name, policy in docs.items():
+            (args.policies / (name + ".json")).write_text(json.dumps(policy, indent=2) + "\n", encoding="utf-8")
+        print(f"https://{host}/tide/Tide.zip")
+        return
+    if not args.data:
+        parser.error("--data is required")
+    if not args.publish:
+        print("Validated snapshots:", snapshot(args.data)[0]["date"], snapshot(ROOT / "data")[0]["date"])
+        return
+    if host == "disabled":
+        raise RuntimeError("Configure cos-domain.txt before publishing")
+    from cos_release import fetch_release
+    store = Cos(host)
+    failed = False
+    for name, task in (("statistics", lambda: publish_data(store, args.data, args.repair)),
+                       ("client", lambda: publish_release(store, fetch_release(ROOT), args.repair))):
+        try:
+            task()
+        except Exception as exc:
+            # Do not include SDK exception text: it may contain signed headers.
+            status = getattr(exc, "get_status_code", lambda: None)()
+            label = f" HTTP {status}" if type(status) is int else ""
+            detail = str(exc) if type(exc) in (ValueError, RuntimeError) else type(exc).__name__
+            print(f"::error::COS {name} failed{label}: {detail}", file=sys.stderr)
+            failed = True
+    if failed:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

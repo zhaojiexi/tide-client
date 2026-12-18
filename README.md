@@ -13,9 +13,9 @@ Windows 海克斯大乱斗统计助手。选一个英雄，就能查各轮海克
 双击下载的 EXE 即可使用。建议放在有写入权限的文件夹中，方便程序更新。需要 Windows 10/11 x64、.NET Framework 4.8 和 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
 
 - **更新统计**　首页显示统计截止日、上游生成时间和本机上次成功检查的时间。点「检查数据更新」即可检查并加载新数据。关闭「启动时检查数据更新」后仍可手动检查。网络不可用时可继续使用本地统计。
-- **更新客户端**　默认启动时后台检查 [GitHub Releases](https://github.com/zhaojiexi/tide-client/releases)。发现正式新版后选择「更新并重启」，程序会校验项目签名、版本、文件长度和 SHA-256。新版启动失败并退出时，更新助手会尝试还原。重启会清空本局记录，建议在对局结束后操作。
-- **开机启动**　右上角齿轮 →「数据与设置」→「开机自动启动」。默认关闭。开启后会在当前用户的 Windows 启动文件夹创建快捷方式，取消勾选即可移除。移动 EXE 后请重新开关一次。重复打开客户端会唤回已有窗口。
-- **数据来源**　统计来自 [ARAMKit](https://aramkit.cn/zh-CN)。[tide-data](https://github.com/zhaojiexi/tide-data) 每 4 小时检查一次上游，统计截止日可能早于数据生成日期。客户端优先读取本地数据，再对比 GitHub Raw 和 jsDelivr 的清单，仅在有更新时下载正文。数据仓库和程序发布地址相互独立。
+- **更新客户端**　默认启动时后台检查正式版本。0.1.7 起优先从腾讯云 COS 下载，失败时回退至 [GitHub Releases](https://github.com/zhaojiexi/tide-client/releases)。发现新版后选择「更新并重启」，程序会校验项目签名、版本、文件长度和 SHA-256。新版启动失败并退出时，更新助手会尝试还原。重启会清空本局记录，建议在对局结束后操作。
+- **开机启动**　从 0.1.6 起，首次打开时默认在当前用户的 Windows 启动文件夹创建快捷方式。下次登录 Windows 时会自动打开客户端。可在右上角齿轮 →「数据与设置」取消勾选「开机自动启动」。关闭或自行删除快捷方式后，同一用户配置下重启和升级都不会重新启用。移动 EXE 后可手动重开这个选项。重复打开客户端会唤回已有窗口。
+- **数据来源**　统计来自 [ARAMKit](https://aramkit.cn/zh-CN)。[tide-data](https://github.com/zhaojiexi/tide-data) 每 4 小时检查一次上游，统计截止日可能早于数据生成日期。客户端先读取本地数据，再检查腾讯云 COS 中的默认统计清单。镜像暂不可用时会尝试 GitHub Raw 和 jsDelivr。自定义统计仓库、离线选择和客户端升级相互独立。
 
 ## 查询和对比
 
@@ -40,6 +40,8 @@ Windows 海克斯大乱斗统计助手。选一个英雄，就能查各轮海克
 [Riot 开发者政策](https://developer.riotgames.com/docs/lol#game-policy) 禁止产品展示海克斯胜率。实战使用存在账号风险，建议仅使用预览。
 
 ## 本地维护
+
+国内下载目录和同步流程见 [腾讯云 COS 部署与验证](docs/cos.md)。应用只包含公开域名和升级验证公钥。
 
 - 双击 `scripts/build.cmd` 可在项目根目录生成并打开 `潮汐海斗.exe`。用 PowerShell 运行 `scripts/build.ps1 -Desktop` 只生成根目录 EXE。省略 `-Desktop` 时输出到 `bin`。正式发布使用 `scripts/publish.cmd`，需要原发布者的本机签名密钥。源码提交不会触发 EXE 发布。
 - 主界面位于 `www`，窗口和数据更新由 `native/MainWindow.cs`、`native/Statistics.cs` 管理。浮窗识别与复核见 `native/GameOverlay.cs`、`native/HeldIconReader.cs`、`native/RecoveryHistory.cs`。

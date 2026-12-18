@@ -149,11 +149,18 @@ try {
     } finally { $site.Dispose() }
 
     $icon = Join-Path $project 'app.ico'
+    $cosDomain = Join-Path $project 'cos-domain.txt'
+    $hostName = (Get-Content -LiteralPath $cosDomain -Raw -Encoding UTF8).Trim()
+    if ($hostName -cne 'disabled' -and ($hostName.Length -gt 128 -or
+        $hostName -cnotmatch '^[a-z0-9][a-z0-9-]{0,49}-[0-9]{5,15}\.cos\.[a-z]{2}-[a-z0-9-]{2,32}\.myqcloud\.com$')) {
+        throw 'cos-domain.txt requires a Tencent COS bucket host or disabled.'
+    }
     $sources = (Get-ChildItem -LiteralPath (Join-Path $project 'native') -Filter '*.cs' -File | Sort-Object Name).FullName
     # Framework csc gives each EXE a new build ID. Compare actual build inputs instead.
     $parts = @($version, $sdkHash, (Get-TideFileDigest $archive), (Get-TideFileDigest $PSCommandPath),
         (Get-TideFileDigest (Join-Path $project 'native\update-key.xml')))
     if (Test-Path -LiteralPath $icon) { $parts += Get-TideFileDigest $icon }
+    $parts += Get-TideFileDigest $cosDomain
     foreach ($source in $sources) { $parts += Get-TideFileDigest $source }
     $inputKey = $parts -join '|'
     if ($Launch -and [IO.File]::Exists($dest) -and [IO.File]::Exists($stamp)) {
@@ -182,6 +189,7 @@ using System.Reflection;
         "/resource:$archive,site.zip", "/resource:$stage\WebView2Loader.dll,WebView2Loader.dll",
         "/resource:$project\native\update-key.xml,update-key.xml")
     $compilerArgs += '/reference:System.Runtime.dll'
+    $compilerArgs += "/resource:$cosDomain,cos-domain.txt"
     $compilerArgs += '/reference:System.Runtime.WindowsRuntime.dll'
     foreach ($name in @('Foundation','Globalization','Graphics','Media','Storage')) {
         $compilerArgs += "/reference:$env:WINDIR\System32\WinMetadata\Windows.$name.winmd"

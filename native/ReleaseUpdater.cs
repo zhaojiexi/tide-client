@@ -62,8 +62,25 @@ namespace Tide
             return info;
         }
 
-        private static async Task<byte[]> Download(string url, int limit, CancellationToken cancel)
+        // Only the fixed, canonical COS object names are permitted. Neither a
+        // release manifest nor a redirect can supply a host, path or query.
+        private static Uri MirrorObject(string root, string file)
         {
+            if (!Regex.IsMatch(root ?? "", @"\Ahttps://[a-z0-9][a-z0-9-]{0,62}\.cos\.[a-z0-9][a-z0-9-]{0,62}\.myqcloud\.com/tide/\z")
+                || (file != "tide-update.json" && !Regex.IsMatch(file ?? "",
+                    @"\Av[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}/" + Regex.Escape(FileName) + @"\z")))
+                throw new InvalidDataException();
+            string address = root + "releases/" + file;
+            var uri = new Uri(address, UriKind.Absolute);
+            if (uri.AbsoluteUri != address) throw new InvalidDataException();
+            return uri;
+        }
+
+        private static async Task<byte[]> Download(string address, string mirrorRoot, int limit, int seconds, CancellationToken cancel)
+        {
+            cancel.ThrowIfCancellationRequested();
+            bool mirror = mirrorRoot != null;
+            var uri = mirror ? MirrorObject(mirrorRoot, address) : new Uri(address, UriKind.Absolute);
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             using (var handler = new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
             using (var client = new HttpClient(handler))
@@ -71,19 +88,18 @@ namespace Tide
             {
                 client.DefaultRequestHeaders.UserAgent.ParseAdd("TideMayhem/" + Program.Version);
                 client.DefaultRequestHeaders.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
-                timeout.CancelAfter(TimeSpan.FromSeconds(limit == MaxMetadata ? 15 : 120));
+                timeout.CancelAfter(TimeSpan.FromSeconds(seconds));
                 client.MaxResponseContentBufferSize = limit;
-                var uri = new Uri(url);
-                for (int hop = 0; hop < 5; hop++)
+                for (int hop = 0; hop < (mirror ? 1 : 5); hop++)
                 {
                     if (uri.Scheme != "https" || !uri.IsDefaultPort || uri.UserInfo.Length != 0 ||
-                        !(uri.Host == "github.com" || uri.Host == "release-assets.githubusercontent.com"
-                          || uri.Host == "objects.githubusercontent.com" || uri.Host == "github-releases.githubusercontent.com"))
+                        (!mirror && !(uri.Host == "github.com" || uri.Host == "release-assets.githubusercontent.com"
+                          || uri.Host == "objects.githubusercontent.com" || uri.Host == "github-releases.githubusercontent.com")))
                         throw new InvalidDataException();
                     using (var response = await client.GetAsync(uri, timeout.Token).ConfigureAwait(false))
                     {
                         int code = (int)response.StatusCode;
-                        if (code >= 300 && code < 400 && response.Headers.Location != null)
+                        if (!mirror && code >= 300 && code < 400 && response.Headers.Location != null)
                         {
                             uri = new Uri(uri, response.Headers.Location);
                             continue;
@@ -96,19 +112,58 @@ namespace Tide
             }
         }
 
+        private static async Task<T> FetchVerified<T>(string file, string github, int limit,
+            Func<byte[], bool, T> verify, CancellationToken cancel)
+        {
+            cancel.ThrowIfCancellationRequested();
+            bool metadata = file == "tide-update.json";
+            string root = CosMirror.Root;
+            if (!String.IsNullOrEmpty(root))
+            {
+                try
+                {
+                    var raw = await Download(file, root, limit, metadata ? 4 : 25, cancel)
+                        .ConfigureAwait(false);
+                    cancel.ThrowIfCancellationRequested();
+                    return verify(raw, true);
+                }
+                catch (Exception)
+                {
+                    // A mirror timeout is local to this attempt. A caller cancellation is final.
+                    cancel.ThrowIfCancellationRequested();
+                }
+            }
+            var fallback = await Download(github, null, limit, metadata ? 15 : 120, cancel)
+                .ConfigureAwait(false);
+            cancel.ThrowIfCancellationRequested();
+            return verify(fallback, false);
+        }
+
         internal static async Task<Package> Check(CancellationToken cancel)
         {
-            var raw = await Download(Releases + "/latest/download/tide-update.json", MaxMetadata, cancel).ConfigureAwait(false);
-            var info = VerifyManifest(raw);
-            return new Version(info.version) > new Version(Program.Version) ? info : null;
+            var current = new Version(Program.Version);
+            var info = await FetchVerified("tide-update.json", Releases + "/latest/download/tide-update.json",
+                MaxMetadata, (raw, mirror) => {
+                    var package = VerifyManifest(raw);
+                    if (mirror && new Version(package.version) < current) throw new InvalidDataException();
+                    return package;
+                }, cancel).ConfigureAwait(false);
+            return new Version(info.version) > current ? info : null;
         }
 
         internal static async Task Install(Package info, CancellationToken cancel)
         {
             var checkedInfo = VerifyManifest(info.Manifest);
             if (new Version(checkedInfo.version) <= new Version(Program.Version)) throw new InvalidDataException();
-            var bytes = await Download(Releases + "/download/v" + checkedInfo.version + "/" + FileName,
-                checkedInfo.size, cancel).ConfigureAwait(false);
+            string file = "v" + checkedInfo.version + "/" + FileName;
+            var bytes = await FetchVerified(file, Releases + "/download/" + file, checkedInfo.size,
+                (raw, mirror) => {
+                    // Keep fallback limited to fetching the exact signed bytes. Never retry
+                    // after the local update transaction or its helper has started.
+                    if (raw.Length != checkedInfo.size || Program.Sha256(new MemoryStream(raw, false)) != checkedInfo.sha256)
+                        throw new InvalidDataException();
+                    return raw;
+                }, cancel).ConfigureAwait(false);
             await HandOff(info.Manifest, bytes, cancel).ConfigureAwait(false);
         }
 

@@ -381,7 +381,7 @@ function showSettings() {
     <label class="source-label" for="source">数据仓库地址</label>
     <div class="source-control"><input id="source" type="url" spellcheck="false" autocomplete="off" value="${escapeText(settings.source)}" placeholder="https://github.com/zhaojiexi/tide-data">
       <button class="primary" ${action('save-source')}>保存</button></div>
-    <p>GitHub 公开仓库支持 jsDelivr 备用下载，也可填写 GitLab 或极狐 GitLab 的公开项目。清空地址后保存，即可离线使用内置数据。</p>
+    <p id="source-hint"></p>
     <h3>数据与素材来源</h3>
     <p>英雄、各轮符文、组合、出装与加点统计来自 ARAMKit（aramkit.cn）。游戏图标取自腾讯公开游戏资料，权利归原权利人所有。</p>
     <p>数据仅供非商业使用。</p>
@@ -407,6 +407,7 @@ function requestStartupOption(value) {
   syncStartupOption();
 }
 function receiveStartupOption(info) {
+  if (info.firstRun) toast(info.message || (info.enabled ? '已开启开机自动启动，可在「数据与设置」中关闭' : '开机启动设置未生效'));
   startupOption.pending=false;
   startupOption.enabled=info.enabled===true;
   startupOption.available=info.available===true;
@@ -573,6 +574,12 @@ function updateMessage() {
   for (const box of document.querySelectorAll('#auto-update, #home-auto-update')) box.checked=state.autoUpdate;
   for (const field of modal.querySelectorAll('#source, [data-do="save-source"]')) field.disabled=pending;
   const summary = modal.querySelector('#data-summary');
+  const hint = modal.querySelector('#source-hint');
+  if (hint) {
+    const useCos=settings.cos && settings.source==='https://github.com/zhaojiexi/tide-data';
+    hint.textContent = (useCos?'默认统计和客户端更新优先使用腾讯云 COS，连接失败时回退到 GitHub。':
+      '支持 GitHub、GitLab 和极狐 GitLab 的公开数据仓库。') + '清空地址并保存后，仅使用内置统计。';
+  }
   if (summary && data) {
     summary.textContent = data.patch+' · 全分段 · '+count(data.matches)+' 场';
     modal.querySelector('.data-times').innerHTML=dataTimes();
@@ -809,6 +816,7 @@ async function startup() {
     if (info?.type==='confirmed-held') return receiveHeld(info);
     if (info?.type==='overlay') return receiveOverlay(info);
     if (info?.type!=='status') return;
+    settings.cos=info.cos===true;
     if (info.status==='ready' && startupCheckHandled) return;
     if (info.version) settings.version=info.version;
     settings.status=info.status;

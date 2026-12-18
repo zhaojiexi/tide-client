@@ -28,6 +28,8 @@ namespace Tide
         private bool clientBusy, checkedOnLaunch;
         private ReleaseUpdater.Package offered;
         private bool testing;
+        private readonly string startupMarker=Path.Combine(Program.AppHome,Program.SmokeTest
+            ? "mock-startup-"+Guid.NewGuid().ToString("N") : "startup-initialized");
         internal int ExitCode { get; private set; }
 
         [DllImport("dwmapi.dll")]
@@ -162,7 +164,8 @@ namespace Tide
         private void Status(string state, string message)
         {
             if (stopping.IsCancellationRequested) return;
-            var notification = new { type = "status", version = Program.Version, source = stats.Source, status = state, message = message };
+            var notification = new { type = "status", version = Program.Version, source = stats.Source,
+                cos = CosMirror.Root.Length != 0, status = state, message = message };
             browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(notification));
             Program.SmokeLog("status=" + state + " " + message);
         }
@@ -292,7 +295,7 @@ namespace Tide
                 if (stopping.IsCancellationRequested) return;
                 Program.SmokeLog("Release check: " + ex.GetType().Name);
                 ClientStatus("error", install ? "更新未完成，原程序已保留。请检查网络和程序目录写入权限。"
-                    : "暂时无法验证 GitHub 发布版本，可稍后再试。");
+                    : "暂时无法验证发布版本，可稍后再试。");
             }
             finally { clientBusy = false; }
         }
@@ -309,16 +312,21 @@ namespace Tide
         private void StartupRequest(string request)
         {
             bool enabled=false, available=false;
+            bool initialize=request=="startup-default";
+            if(initialize && File.Exists(startupMarker))return;
             string message="";
             try
             {
                 string folder=Program.SmokeTest ? Path.Combine(Program.AppHome,"mock-startup")
                     : Environment.GetFolderPath(Environment.SpecialFolder.Startup);
                 var option=new StartupShortcut(folder,Application.ExecutablePath);
+                if(initialize && !option.EnableOnce(startupMarker))return;
                 enabled=option.Enabled;
                 available=true;
-                if(request!="startup-query") option.SetEnabled(request=="startup-on");
-                enabled=option.Enabled;
+                if(request=="startup-on" || request=="startup-off"){
+                    option.SetEnabled(request=="startup-on");
+                    enabled=option.Enabled;
+                }
                 if(option.DifferentCopy) message="开机启动指向另一份潮汐海斗。关闭后重新开启，即可改用当前程序。";
             }
             catch(InvalidDataException ex) { available=false; message=ex.Message; }
@@ -327,7 +335,8 @@ namespace Tide
                 Program.SmokeLog("Startup: "+ex.GetType().Name);
                 message="无法读取或保存启动项，请检查当前用户的启动文件夹权限。";
             }
-            var result=new {type="startup-option",enabled=enabled,available=available,message=message};
+            var result=new {type="startup-option",enabled=enabled,available=available,message=message,
+                            firstRun=initialize && !Program.SmokeTest};
             browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(result));
         }
 
@@ -341,10 +350,13 @@ namespace Tide
             if (request=="startup-query" || request=="startup-on" || request=="startup-off")
             { StartupRequest(request);return; }
             if (request.StartsWith("client-", StringComparison.Ordinal)) { await ClientRequest(request); return; }
-            if (request == "app-ready" && Program.UpdateId != null)
+            if (request == "app-ready")
             {
-                ReleaseUpdater.Ready(Program.UpdateId);
-                Program.UpdateId = null;
+                if(Program.UpdateId!=null){
+                    ReleaseUpdater.Ready(Program.UpdateId);
+                    Program.UpdateId = null;
+                }
+                StartupRequest("startup-default");
                 return;
             }
             if (request.StartsWith("overlay:",StringComparison.Ordinal) || request.StartsWith("preview:",StringComparison.Ordinal))
@@ -512,17 +524,24 @@ namespace Tide
                 using(var settingsImage=File.Create(Path.Combine(Program.AppHome,"overlay-settings.png")))
                     await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,settingsImage);
                 await core.ExecuteScriptAsync("modal.close();document.querySelector('.data-bar .data-check').click()");
-                bool startupOk=await WaitStartupOption(core,false);
+                bool startupOk=await WaitStartupOption(core,true);
                 if(startupOk) {
                     using(var image=File.Create(Path.Combine(Program.AppHome,"settings.png")))
                         await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,image);
                     await core.ExecuteScriptAsync("document.querySelector('#startup-option').click()");
-                    startupOk=await WaitStartupOption(core,true);
+                    startupOk=await WaitStartupOption(core,false);
                     if(startupOk) {
+                        // Simulate another successful launch with the same profile.
+                        StartupRequest("startup-default");
+                        var actual=new StartupShortcut(Path.Combine(Program.AppHome,"mock-startup"),Application.ExecutablePath);
+                        startupOk=File.Exists(startupMarker) && !actual.Enabled;
                         await core.ExecuteScriptAsync("document.querySelector('#startup-option').click()");
-                        startupOk=await WaitStartupOption(core,false);
+                        startupOk=await WaitStartupOption(core,true) && startupOk;
+                        await core.ExecuteScriptAsync("document.querySelector('#startup-option').click()");
+                        startupOk=await WaitStartupOption(core,false) && !actual.Enabled && startupOk;
                     }
                 }
+                File.Delete(startupMarker);
                 Program.SmokeLog("startup-option="+startupOk);
                 ExitCode = ready >= 3 && desktop.Contains("\"pass\":true") && startupOk ? 0 : 2;
                 Close();

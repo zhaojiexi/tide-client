@@ -328,6 +328,34 @@ namespace Tide
             }
         }
 
+        // The framework's HTTP timeout can outlive the requested deadline during DNS lookup.
+        // Stop waiting for COS even if the network stack is still cancelling the request.
+        private static async Task<byte[]> DownloadMirror(string name, int limit, int seconds, CancellationToken cancel)
+        {
+            cancel.ThrowIfCancellationRequested();
+            using (var stop = CancellationTokenSource.CreateLinkedTokenSource(cancel))
+            {
+                var request = Download(CosMirror.Root + "data/" + name, limit, stop.Token);
+                var deadline = Task.Delay(TimeSpan.FromSeconds(seconds), stop.Token);
+                var first = await Task.WhenAny(request, deadline).ConfigureAwait(false);
+                stop.Cancel();
+                if (first != request)
+                {
+                    ObserveLateFailure(request);
+                    cancel.ThrowIfCancellationRequested();
+                    throw new TimeoutException("COS 数据请求超时。");
+                }
+                cancel.ThrowIfCancellationRequested();
+                return await request.ConfigureAwait(false);
+            }
+        }
+
+        private static void ObserveLateFailure(Task request)
+        {
+            request.ContinueWith(t => Program.SmokeLog("COS request ended: " + t.Exception.GetBaseException().Message),
+                CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        }
+
         private static async Task<Manifest> ReadManifest(string feed, CancellationToken cancel)
         {
             try
@@ -392,34 +420,74 @@ namespace Tide
 
         internal async Task<bool> Update(CancellationToken cancel)
         {
+            cancel.ThrowIfCancellationRequested();
             if (Source.Length == 0) return false;
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-            string[] feeds = Feeds();
-            Manifest[] manifests = await CheckFeeds(feeds,cancel).ConfigureAwait(false);
-            int best = 0;
-            for (int i = 1; i < manifests.Length; i++)
-                if (manifests[i] != null && (manifests[best] == null || manifests[i].CompareTo(manifests[best]) > 0))
-                    best = i;
-            Manifest incoming = manifests[best];
-            if (incoming == null) throw new IOException("暂时无法读取统计清单。");
-            if (!incoming.Replaces(active, best == 0)) return false;
-            byte[] bytes = await ReadSnapshot(feeds, best, incoming, cancel).ConfigureAwait(false);
+            Manifest incoming = null;
+            byte[] bytes = null;
+            bool primary = false;
+            if (Source == DefaultSource && !string.IsNullOrEmpty(CosMirror.Root))
+            {
+                try
+                {
+                    var raw = await DownloadMirror("manifest.json", MaxManifest, 3, cancel).ConfigureAwait(false);
+                    var mirror = Manifest.Parse(raw);
+                    cancel.ThrowIfCancellationRequested();
+                    if (mirror.CompareTo(active) == 0 && mirror.sha256 == active.sha256 && mirror.size == active.size)
+                        return false;
+                    // A mirror must never overwrite a same-batch correction from GitHub.
+                    if (mirror.Replaces(active, false))
+                    {
+                        var body = await DownloadMirror(mirror.sha256 + ".json", mirror.size, 12, cancel).ConfigureAwait(false);
+                        mirror.Verify(body, true);
+                        incoming = mirror;
+                        bytes = body;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    Program.SmokeLog("COS statistics unavailable: " + ex.Message);
+                }
+            }
+            if (incoming == null)
+            {
+                cancel.ThrowIfCancellationRequested();
+                string[] feeds = Feeds();
+                Manifest[] manifests = await CheckFeeds(feeds,cancel).ConfigureAwait(false);
+                cancel.ThrowIfCancellationRequested();
+                int best = 0;
+                for (int i = 1; i < manifests.Length; i++)
+                    if (manifests[i] != null && (manifests[best] == null || manifests[i].CompareTo(manifests[best]) > 0))
+                        best = i;
+                incoming = manifests[best];
+                if (incoming == null) throw new IOException("暂时无法读取统计清单。");
+                primary = best == 0;
+                if (!incoming.Replaces(active, primary)) return false;
+                bytes = await ReadSnapshot(feeds, best, incoming, cancel).ConfigureAwait(false);
+            }
             cancel.ThrowIfCancellationRequested();
 
             // Publish the small manifest last so an interruption keeps the last valid snapshot.
             using (var gate = new Mutex(false, @"Local\TideStats-" + Path.GetFileName(cache)))
             {
-                try { if (!gate.WaitOne(4000)) throw new IOException("另一个窗口正在更新。"); }
+                try
+                {
+                    int result = WaitHandle.WaitAny(new WaitHandle[] { gate, cancel.WaitHandle }, 4000);
+                    if (result == WaitHandle.WaitTimeout) throw new IOException("另一个窗口正在更新。");
+                    if (result == 1) cancel.ThrowIfCancellationRequested();
+                }
                 catch (AbandonedMutexException) { }
                 try
                 {
                     string previousHash = active.sha256;
                     SelectCache();
                     cancel.ThrowIfCancellationRequested();
-                    if (!incoming.Replaces(active, best == 0))
+                    if (!incoming.Replaces(active, primary))
                         return active.sha256 != previousHash;
                     string path = Path.Combine(cache, incoming.sha256 + ".json");
                     AtomicWrite(path, bytes);
+                    cancel.ThrowIfCancellationRequested();
                     AtomicWrite(Path.Combine(cache, "manifest.json"), incoming.Raw);
                     DataPath = path;
                     active = incoming;
