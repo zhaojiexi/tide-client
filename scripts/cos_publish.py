@@ -10,6 +10,7 @@ import sys
 from contextlib import closing
 from datetime import date
 from http.client import HTTPSConnection
+from io import BytesIO
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,14 +54,13 @@ def bucket(host):
 
 def policies(host):
     name, appid, region = bucket(host)
-    # The bucket editor uses appid/, while the CAM policy analyzer requires
-    # uid/ for the same numeric APPID. Do not substitute the user's UIN.
-    resource = f"qcs::cos:{region}:{{owner}}/{appid}:{name}/{PREFIX}*"
+    # Both COS resources use uid/ followed by the numeric APPID, not a UIN.
+    resource = f"qcs::cos:{region}:uid/{appid}:{name}/{PREFIX}*"
     public = {"effect": "allow", "action": ["name/cos:GetObject"],
-              "resource": [resource.format(owner="appid")],
+              "resource": [resource],
               "principal": {"qcs": ["qcs::cam::anyone:anyone"]}}
     publisher = {"effect": "allow", "action": ["name/cos:GetObject", "name/cos:PutObject"],
-                 "resource": [resource.format(owner="uid")]}
+                 "resource": [resource]}
     return {name: {"version": "2.0", "statement": [rule]}
             for name, rule in (("bucket-read", public), ("cam-publish", publisher))}
 
@@ -104,7 +104,10 @@ class Cos:
         if key == "Tide.zip":
             content.update(ContentType="application/zip", ContentDisposition='attachment; filename="Tide.zip"')
         print("Uploading", PREFIX + key, len(body), "bytes", flush=True)
-        self.client.put_object(Bucket=self.name, Key=PREFIX + key, Body=body, EnableMD5=True, **content)
+        # Stream a seekable body so a long, progressing upload isn't treated
+        # as one stalled socket write. The SDK can rewind it on a retry.
+        with BytesIO(body) as stream:
+            self.client.put_object(Bucket=self.name, Key=PREFIX + key, Body=stream, EnableMD5=True, **content)
         print("Checking public download", PREFIX + key, flush=True)
         # Check unauthenticated access, not just the publisher's permissions.
         # Only read the first byte of large files to avoid recurring egress.

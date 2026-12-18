@@ -145,9 +145,10 @@ class PublishTests(unittest.TestCase):
         for name, actions in (("bucket-read", ["name/cos:GetObject"]),
                               ("cam-publish", ["name/cos:GetObject", "name/cos:PutObject"])):
             rule, = policies[name]["statement"]
-            owner = "uid" if name == "cam-publish" else "appid"
-            target = f"qcs::cos:ap-shanghai:{owner}/1234567890:fixture-1234567890/tide/*"
+            target = "qcs::cos:ap-shanghai:uid/1234567890:fixture-1234567890/tide/*"
             self.assertEqual("principal" in rule, name == "bucket-read")
+            if name == "bucket-read":
+                self.assertEqual(rule["principal"], {"qcs": ["qcs::cam::anyone:anyone"]})
             self.assertEqual((rule["resource"], rule["action"]), ([target], actions))
         with self.assertRaises(ValueError):
             pub.policies(host + "/other/")
