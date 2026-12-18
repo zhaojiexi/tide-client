@@ -18,7 +18,7 @@
 
 1. 在 `VERSION` 写入三段版本号，例如 `0.1.2`，保存文件。
 2. 双击 `build.cmd`。编译器使用 Windows 的 .NET Framework 4.8，WebView2 SDK 已放在 `vendor` 中，编译可以离线进行。
-3. 打开 `bin` 目录，双击 `潮汐海斗.exe`。复制这一份 EXE 就能在装有 Microsoft Edge WebView2 运行时的 Windows x64 电脑上使用。
+3. 成功后窗口显示版本号和 EXE 路径。按 1 启动客户端，按 2 打开所在文件夹，按 3 退出。失败时会显示原因并保存 `bin\build.log`。平时直接打开 `bin\潮汐海斗.exe` 即可，无需反复构建。
 
 制作新版时，先关闭正在运行的同路径 EXE。运行 `bin\潮汐海斗.exe --smoke-test` 可在独立的 `smoke-profile` 目录生成启动日志和截图。正式版设置和缓存保存在 `%LOCALAPPDATA%\TideMayhem`。
 
