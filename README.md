@@ -2,7 +2,9 @@
 
 Windows 海克斯大乱斗统计助手。选一个英雄，就能查各轮海克斯胜率、双符文搭配、出装和技能加点。
 
-[下载 Windows x64 压缩包](https://github.com/zhaojiexi/tide-client/releases/latest/download/Tide.zip) · [单文件 EXE](https://github.com/zhaojiexi/tide-client/releases/latest/download/TideMayhem-win-x64.exe) · [发布记录](https://github.com/zhaojiexi/tide-client/releases) · [统计数据](https://github.com/zhaojiexi/tide-data)
+**[国内下载 · Windows x64 ZIP](https://aramtide-1564379392.cos.ap-shanghai.myqcloud.com/tide/Tide.zip)** · [GitHub 备用 ZIP](https://github.com/zhaojiexi/tide-client/releases/latest/download/Tide.zip) · [单文件 EXE](https://github.com/zhaojiexi/tide-client/releases/latest/download/TideMayhem-win-x64.exe) · [发布记录](https://github.com/zhaojiexi/tide-client/releases) · [统计数据](https://github.com/zhaojiexi/tide-data)
+
+国内链接无需登录。下载后完整解压，双击「潮汐海斗.exe」。压缩包和单文件版包含相同程序，压缩包另附中文说明。
 
 下图来自 0.1.5 客户端的离线自检。下载前请核对发布页版本，主分支可能包含尚未发布的功能。
 
@@ -10,7 +12,7 @@ Windows 海克斯大乱斗统计助手。选一个英雄，就能查各轮海克
 
 ## 打开和更新
 
-将 `Tide.zip` 完整解压到固定的可写文件夹，双击「潮汐海斗.exe」即可使用。也可以直接下载单文件 EXE。需要 Windows 10/11 x64、.NET Framework 4.8 和 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
+请将程序放在固定的可写文件夹中，方便后续更新。需要 Windows 10/11 x64、.NET Framework 4.8 和 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。首次启动时，程序会把内置界面和统计解压到当前用户的本地缓存，无需单独下载数据包。
 
 - **更新统计**　首页显示统计截止日、上游生成时间和本机上次成功检查的时间。点「检查数据更新」即可检查并加载新数据。关闭「启动时检查数据更新」后仍可手动检查。网络不可用时可继续使用本地统计。
 - **更新客户端**　默认启动时后台检查正式版本。0.1.7 起优先从腾讯云 COS 下载，失败时回退至 [GitHub Releases](https://github.com/zhaojiexi/tide-client/releases)。发现新版后选择「更新并重启」，程序会校验项目签名、版本、文件长度和 SHA-256。新版启动失败并退出时，更新助手会尝试还原。重启会清空本局记录，建议在对局结束后操作。
