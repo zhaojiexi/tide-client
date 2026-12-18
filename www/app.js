@@ -25,6 +25,7 @@ let reloadPending = false;
 let lastOffer = [];
 const labels = { all:'全部', prismatic:'棱彩', gold:'金色', silver:'银色' };
 const rounds = ['综合','第一轮','第二轮','第三轮','第四轮'];
+const destinyId = '3081';
 let data;
 let pickerMode = '';
 let toastTimer;
@@ -247,6 +248,7 @@ function pairsPanel(preview) {
 function pairGuide() {
   return `<aside class="panel collection"><div class="panel-title"><h2>${icon('layers')}本局已拿符文</h2><button class="link" ${action('pick','held')}>添加${icon('plus',16)}</button></div>
     ${state.held.length?state.held.map(id=>`<div class="tagged">${emblem(id)}${augName(id)}${iconBtn('unhold','close','移除',id)}</div>`).join(''):'<p>选牌后会尝试核对已拿图标。未识别到的符文可点「添加」补记，对局结束后自动清空。</p>'}
+    ${destinySection(true)}
     <div class="note">${escapeText(hero().name)}共收录 ${hero().pairs.length} 对组合。组合统计覆盖全阶段，未收录的搭配不显示胜率。</div>
     <button class="outline" ${action('page','rank')}>返回三选一对比${icon('arrow',15)}</button>
   </aside>`;
@@ -256,6 +258,22 @@ function itemRow(row) {
   const thin = games < state.minimum;
   return `<div class="item-row ${thin?'sample-low':''}">${image('items',id,data.items[id])}<span>${itemName(id)}</span>
     <b>${pct(win)}</b><small>${thin?'小样本 · ':''}${games?count(games)+' 场':'—'}</small></div>`;
+}
+function destinySection(summary=false) {
+  if (summary && !state.held.includes(destinyId)) return '';
+  const source = hero().destinyItems;
+  const rows = Array.isArray(source) ? source.filter(row=>Array.isArray(row) &&
+    Number.isInteger(row[0]) && row[0]>0 && Object.hasOwn(data.items,row[0]) &&
+    Number.isFinite(row[1]) && row[1]>=0 && row[1]<=1 && Number.isInteger(row[2]) && row[2]>0)
+    .sort((a,b)=>b[1]-a[1] || b[2]-a[2] || a[0]-b[0])
+    .filter((row,i,all)=>all.findIndex(r=>r[0]===row[0])===i) : [];
+  return `<section class="destiny${summary?' panel destiny-summary':''}">
+    <div class="panel-title"><h2>${icon('sword',17)}${summary?'命运之武器 · 首件':'首件装备胜率'}</h2>
+      ${summary?`<button class="link" ${action('detail',destinyId)}>${rows.length>3?'全部 '+rows.length+' 件':'详情'}${icon('right',14)}</button>`:''}
+    </div>
+    ${!summary && rows.length?'<small>仅统计本英雄持有该符文且首件为对应装备的对局。</small>':''}
+    ${rows.length?(summary?rows.slice(0,3):rows).map(itemRow).join(''):'<small>暂无专项记录</small>'}
+  </section>`;
 }
 function skillList(h) {
   return [...h.skills].sort((a,b)=>b[2]-a[2]).map(([main,sec,win,games])=>`<div class="item-row skill">
@@ -294,7 +312,7 @@ function render(preserve=false) {
   const scroll = preserve ? document.querySelector('#ranking-rows')?.scrollTop : 0;
   const ranking = state.page==='rank';
   const content = state.page==='build' ? builds() : `${sessionBar()}<div class="columns-main ${ranking?'':'for-pairs'}">
-    ${ranking?`${rankPanel()}<aside class="scroll right-panel">${comparePanel()}${pairsPanel(true)}</aside>`:
+    ${ranking?`${rankPanel()}<aside class="scroll right-panel">${comparePanel()}${destinySection(true)}${pairsPanel(true)}</aside>`:
      `${pairsPanel(false)}${pairGuide()}`}</div>`;
   root.innerHTML = `${topBar()}<main class="wrap">${banner()}${dataBar()}${content}</main>`;
   syncClientControls();
@@ -337,7 +355,7 @@ function details(id) {
   const chosen = state.candidates.includes(id);
   const matches = paired(id);
   const current = state.stage;
-  openModal(`${emblem(id)}${augName(id)}`, `<div class="detail">
+  openModal(`${emblem(id)}${augName(id)}`, `<div class="detail scroll">
     <p>${escapeText(hero().name)} · ${labels[aug(id).rarity]||''} · 全分段</p>
     ${rounds.map((label,i)=>{
       const row = stats?.[i];
@@ -345,6 +363,7 @@ function details(id) {
         <div class="track"><i style="width:${row?row[0]*100:0}%"></i></div>
         <b>${row?pct(row[0]):'—'}</b><small>${row?count(row[1])+' 场':'无记录'}</small></div>`;
     }).join('')}
+    ${id===destinyId?destinySection():''}
     ${matches.map(([a,b,win,games])=>`<p>全阶段搭配 ${augName(String(a)===id?b:a)} · ${pct(win)} / ${count(games)} 场</p>`).join('')}
     <div class="modal-actions"><button class="outline" ${action(isHeld?'unhold':'held',id)}>${isHeld?'从已拿移除':'标记为已拿'}</button>
     ${isHeld?'':`<button class="primary" ${action('candidate',id)}>${chosen?'移出对比':'加入对比'}</button>`}</div></div>`);
@@ -542,7 +561,7 @@ function showOverlay() {
     <div class="overlay-controls">
       <label class="overlay-toggle"><strong>实战识别</strong><small>下次启动沿用此设置</small>
         <input type="checkbox" role="switch" aria-label="实战识别" data-overlay="enabled" ${overlay.enabled?'checked':''} ${bridge?'':'disabled'}></label>
-      <p>悬停右上角入口，点「重新识别」。选人时识别英雄，局内确认英雄后刷新三选一。仅处理前台 LOL 窗口的局部画面，不保存截图，不自动选牌。</p>
+      <p>悬停右上角入口，点「重新识别」可识别英雄或刷新三选一。已拿符文漏记时，可悬停游戏内符文图标核对名称。仅处理前台 LOL 窗口的局部画面，不保存截图，不自动选牌。</p>
       <div class="overlay-options">${options.map(([key,label])=>
         `<label class="checkline"><input type="checkbox" data-overlay="${key}" ${overlay[key]?'checked':''}>${label}</label>`).join('')}</div>
     </div>

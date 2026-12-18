@@ -452,10 +452,26 @@ namespace Tide
                     await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, image);
                 var overlayData=await GetOverlayData();
                 using(var preview=new OverlayPreview(overlayData,overlayOptions,"panel")) preview.Export(Program.AppHome);
+                await core.ExecuteScriptAsync("details('3081')");
+                await Task.Delay(250);
+                using(var image=File.Create(Path.Combine(Program.AppHome,"destiny.png")))
+                    await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,image);
                 var desktop=await core.ExecuteScriptAsync(@"(() => {
                     const get=s=>document.querySelector(s), click=s=>get(s).click();
                     const action=(key,value)=>click('[data-do='+key+'][data-value='+JSON.stringify(value)+']');
                     const result={};
+                    const rows=hero().destinyItems || [];
+                    result.destinyDetail=!!get('#modal .destiny') &&
+                        document.querySelectorAll('#modal .destiny .item-row').length===rows.length;
+                    click('#modal [data-do=close]');
+                    receiveHeld({hero:state.hero,id:'3081',revision:sessionRevision});
+                    result.destinyHeld=!!get('.right-panel .destiny') &&
+                        document.querySelectorAll('.right-panel .destiny .item-row').length===Math.min(3,rows.length);
+                    action('page','pairs');
+                    result.destinyPairs=!!get('.collection .destiny');
+                    action('page','rank');
+                    click('[data-do=reset]');
+                    result.destinyClear=!get('.destiny-summary') && state.held.length===0;
                     result.dataBar=!!get('.data-bar .data-check') && !!get('#home-auto-update') &&
                         get('.data-bar .data-times').innerText.includes(data.date) &&
                         get('.data-bar .data-times').innerText.includes(beijingTime(data.build));

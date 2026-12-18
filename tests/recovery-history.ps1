@@ -215,10 +215,29 @@ internal static class RecoverySpec
         Check(!s.history.Blocked("101"),"explicitly adding that pick again clears the block");
     }
 
+    static void TooltipEligibility()
+    {
+        var s=new Scenario();
+        s.Open(A);
+        Check(!s.history.HasClosed && s.history.TooltipCandidates(Empty).Length==0,"open offers cannot verify themselves");
+        s.Archive(A);
+        Check(s.history.HasClosed && s.history.TooltipCandidates(Empty).SequenceEqual(A),"closed offer eligible for tooltip");
+        Check(s.history.TooltipCandidates(new[]{"101"}).Length==0,"one held ID resolves all alternatives");
+        s.Open(B);
+        Check(s.history.TooltipCandidates(Empty).Length==0,"hold verification during next offer");
+        s.Archive(B);
+        s.history.Sync(new[]{"101"},Empty);
+        Check(s.history.TooltipCandidates(Empty).SequenceEqual(B),"manual deletion excludes the entire old group");
+        s.Open(B);s.history.Cancel();
+        Check(s.history.TooltipCandidates(Empty).Length==0,"reopening withdraws old tooltip candidates");
+        s.Archive(C);s.history.Reset();
+        Check(!s.history.HasClosed && s.history.TooltipCandidates(Empty).Length==0,"no tooltip candidates across sessions");
+    }
+
     static int Main()
     {
         try {
-            Eligibility();Verification();Lifecycle();LateResults();
+            Eligibility();Verification();Lifecycle();LateResults();TooltipEligibility();
             Console.WriteLine("Recovery history checks passed: "+passed);
             return 0;
         } catch(Exception ex) {Console.Error.WriteLine("FAIL "+ex.Message);return 1;}

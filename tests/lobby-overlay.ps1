@@ -67,14 +67,53 @@ foreach ($size in @([Drawing.Size]::new(720,480),[Drawing.Size]::new(1280,720),
         $side = [int][Math]::Ceiling(50*$scale)
         $hot = [Drawing.Rectangle]::new($corner,[Drawing.Size]::new($side,$side))
         Assert-TideOverlay (!$hot.IntersectsWith($button)) 'hovering the dock must not put the button under the pointer'
-        $panel = $boundsFor.Invoke($null,@($size,$scale,$waiting,$options,$false))
-        $lobbyPanel = $boundsFor.Invoke($null,@($size,$scale,$waiting,$options,$true))
+        $bodyHeight=if($waiting){96}else{579}
+        $lobbyHeight=if($waiting){96}else{585}
+        $panel = $boundsFor.Invoke($null,@($size,$scale,$waiting,$bodyHeight))
+        $lobbyPanel = $boundsFor.Invoke($null,@($size,$scale,$waiting,$lobbyHeight))
         Assert-TideOverlay ($screen.Contains($lobbyPanel) -and $lobbyPanel.Contains($button)) "lobby control off screen at $size"
         Assert-TideOverlay ($screen.Contains($panel) -and $panel.Contains($corner)) "panel off screen at $size waiting=$waiting"
         Assert-TideOverlay ($panel.Contains($button) -and $button.Width -gt 0 -and $button.Height -gt 0) "button outside panel at $size waiting=$waiting"
     }
 }
 Write-Output 'PASS waiting and full panel hit areas at five resolutions'
+
+# Check every bundled hero, including missing rows and the 3-row limit.
+$destiny = $stats.GetType().GetMethod('DestinyItems',$instance)
+$heroes = $stats.GetType().GetField('Heroes',$instance).GetValue($stats)
+$artType = $assembly.GetType('Tide.OverlayArt')
+$art = $artType.GetConstructors($instance)[0].Invoke(@($stats))
+$panelScaleFor = $layout.GetMethod('PanelScale',$static)
+$heightFor = $artType.GetMethod('PanelHeight',$instance)
+$maxHeight = 0
+try {
+    $options.held = [string[]]@('3081','2','3','4','5','6')
+    foreach ($id in $heroes.Keys) {
+        $records = $heroes[$id]['destinyItems']
+        $rows = $destiny.Invoke($stats,@($id))
+        Assert-TideOverlay ($rows.Length -eq [Math]::Min(3,$records.Length)) "wrong destiny item count for $id"
+        $sorted = @($records | Sort-Object -Property @{Expression={$_[1]};Descending=$true},@{Expression={$_[2]};Descending=$true},@{Expression={$_[0]}})
+        for ($i=0;$i -lt $rows.Length;$i++) {
+            Assert-TideOverlay (($rows[$i] -join ',') -eq ($sorted[$i] -join ',')) "wrong item, win rate or games for hero $id"
+        }
+        $height = $heightFor.Invoke($art,@($id,$options,$false))
+        Assert-TideOverlay ($height -eq (657+40+27*[Math]::Max(1,$rows.Length))) "missing or clipped destiny rows for $id"
+        $maxHeight = [Math]::Max($maxHeight,$height)
+    }
+    foreach ($size in @([Drawing.Size]::new(720,480),[Drawing.Size]::new(1280,720),
+                       [Drawing.Size]::new(1920,1080),[Drawing.Size]::new(3440,1440),
+                       [Drawing.Size]::new(3840,2160))) {
+        $screen = [Drawing.Rectangle]::new([Drawing.Point]::Empty,$size)
+        $scale = $panelScaleFor.Invoke($null,@($size,$maxHeight))
+        $bounds = $boundsFor.Invoke($null,@($size,$scale,$false,$maxHeight))
+        $button = $buttonFor.Invoke($null,@($size,$scale,$false))
+        Assert-TideOverlay ($screen.Contains($bounds) -and $bounds.Contains($button)) "six-held destiny panel at $size"
+    }
+    Write-Output "PASS destiny items for $($heroes.Count) heroes and full panel fit at five resolutions"
+} finally {
+    $options.held = [string[]]@()
+    $art.Dispose()
+}
 
 function Send-TidePreviewMouse($Form,[string]$Method,[int]$X,[int]$Y,[Windows.Forms.MouseButtons]$Button) {
     # Preview coordinates include a 54-pixel tab bar above the simulated game.

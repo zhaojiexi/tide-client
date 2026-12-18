@@ -1,0 +1,156 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Web.Script.Serialization;
+
+namespace Tide
+{
+    // A card illustration can veto an OCR result, but can never supply an
+    // ID by itself. Different augments sometimes use indistinguishable art.
+    internal sealed class OfferIconReader
+    {
+        private const int Grid=14, Side=50;
+        private readonly List<Glyph> glyphs=new List<Glyph>();
+        private sealed class Glyph
+        {
+            internal string Id;
+            internal float[] Shape;
+            internal int[] Strokes;
+        }
+
+        internal OfferIconReader(string site)
+        {
+            string dir=Path.Combine(site,"assets");
+            var index=new JavaScriptSerializer().Deserialize<Dictionary<string,int>>(
+                File.ReadAllText(Path.Combine(dir,"overlay.json")));
+            using(var atlas=new Bitmap(Path.Combine(dir,"overlay.png")))
+            foreach(var entry in index){
+                if(!entry.Key.StartsWith("augments/",StringComparison.Ordinal))continue;
+                var box=new Rectangle(entry.Value%24*52+1,entry.Value/24*52+1,Side,Side);
+                var source=new RegionSum(atlas,box,true);
+                var feature=new float[Grid*Grid];
+                if(!source.Extract(0,0,Side,feature))continue;
+                // Compare the eight most prominent strokes first. A mismatch
+                // here cheaply rejects most unrelated icons at each offset.
+                var order=new int[feature.Length];
+                for(int i=0;i<order.Length;i++)order[i]=i;
+                Array.Sort(order,(a,b)=>feature[b].CompareTo(feature[a]));
+                Array.Resize(ref order,8);
+                glyphs.Add(new Glyph{Id=entry.Key.Substring(9),Shape=feature,Strokes=order});
+            }
+        }
+
+        // Integral sums of one slot, not the entire screen. Average each grid
+        // cell to retain thin glyph strokes on lower resolution clients.
+        private sealed class RegionSum
+        {
+            private readonly int[] pixels;
+            private readonly int stride, height;
+            internal RegionSum(Bitmap image, Rectangle box, bool alpha)
+            {
+                stride=box.Width+1; height=box.Height;
+                pixels=new int[stride*(height+1)];
+                var bits=image.LockBits(box,ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+                try {
+                    var line=new byte[box.Width*4];
+                    for(int y=0;y<height;y++){
+                        Marshal.Copy(IntPtr.Add(bits.Scan0,y*bits.Stride),line,0,line.Length);
+                        int sum=0;
+                        for(int i=0,p=y*stride+1;i<line.Length;i+=4,p++){
+                            sum+=alpha?line[i+3]:(line[i]+2*line[i+1]+line[i+2])/4;
+                            pixels[p+stride]=pixels[p]+sum;
+                        }
+                    }
+                } finally {image.UnlockBits(bits);}
+            }
+            internal bool Extract(int x,int y,int side,float[] output)
+            {
+                if(x<0 || y<0 || x+side>=stride || y+side>height || side<Grid)return false;
+                double mean=0, power=0;
+                int n=0;
+                for(int row=0;row<Grid;row++){
+                    int top=y+row*side/Grid, bottom=y+(row+1)*side/Grid;
+                    int a=top*stride,b=bottom*stride;
+                    for(int col=0;col<Grid;col++){
+                        int l=x+col*side/Grid, r=x+(col+1)*side/Grid;
+                        int v=pixels[b+r]-pixels[b+l]-pixels[a+r]+pixels[a+l];
+                        float f=(float)v/((r-l)*(bottom-top));
+                        output[n++]=f;mean+=f;power+=f*f;
+                    }
+                }
+                mean/=n;
+                power-=mean*mean*n;
+                if(power<16*16*n)return false;
+                double gain=1/Math.Sqrt(power);
+                for(int i=0;i<n;i++)output[i]=(float)((output[i]-mean)*gain);
+                return true;
+            }
+        }
+
+        private static float Similarity(Glyph glyph,float[] signal)
+        {
+            // For unit vectors the squared distance is 2 * (1 - cosine).
+            float distance=0;
+            foreach(int i in glyph.Strokes){
+                float d=glyph.Shape[i]-signal[i]; distance+=d*d;
+            }
+            if(distance>.48f)return 0;
+            distance=0;
+            for(int i=0;i<signal.Length;i++){
+                float d=glyph.Shape[i]-signal[i]; distance+=d*d;
+                if((i&31)==31 && distance>.48f)return 0;
+            }
+            return 1-distance*.5f;
+        }
+
+        private bool Accept(Bitmap strip,Size size,int center,string title,bool approximate)
+        {
+            int h=size.Height, half=(int)Math.Ceiling(h*.074);
+            if(center<half || center+half>strip.Width)return !approximate;
+            var area=new RegionSum(strip,new Rectangle(center-half,0,2*half,strip.Height),false);
+            var peaks=new float[glyphs.Count];
+            var signal=new float[Grid*Grid];
+            int step=Math.Max(1,(int)Math.Round(h*.004));
+            int y0=(int)Math.Round(h*.30)-CardReader.IconBand(size).Top;
+            // Card rows are centered by window height. Search only above the
+            // OCR titles. Unknown layouts, covered icons and weak matches do
+            // not overrule exact text.
+            for(int k=0;k<9;k++){
+                int side=(int)Math.Round(h*(.060+.008*k));
+                for(int dy=-11;dy<=10;dy++)for(int dx=-1;dx<=1;dx++){
+                    if(!area.Extract(half+dx*step-side/2,y0+dy*step-side/2,side,signal))continue;
+                    for(int i=0;i<glyphs.Count;i++){
+                        float value=Similarity(glyphs[i],signal);
+                        if(value>peaks[i])peaks[i]=value;
+                        if(!approximate && value>=.88f && glyphs[i].Id==title)return true;
+                    }
+                }
+            }
+            float best=0, second=0, expected=0;string id=null;
+            for(int i=0;i<peaks.Length;i++){
+                if(glyphs[i].Id==title)expected=peaks[i];
+                if(peaks[i]>best){second=best;best=peaks[i];id=glyphs[i].Id;}
+                else second=Math.Max(second,peaks[i]);
+            }
+            // Some icons differ only in their faint outer ring. Require a
+            // unique winner AND a much larger gap to the named icon before
+            // rejecting exact text. Never distinguish identical artwork.
+            if(approximate)return id==title && best>=.90f && best-second>=.03f;
+            return id==title || best<.92f || best-second<.025f || best-expected<.10f;
+        }
+
+        internal string[] Verify(Bitmap strip,Size size,string[] titles,int approximate)
+        {
+            var slots=(string[])titles.Clone();
+            int left=CardReader.IconBand(size).Left;
+            Point[] anchors=CardReader.Anchors(size,slots.Length);
+            for(int i=0;i<slots.Length;i++)
+                if(!String.IsNullOrEmpty(slots[i]) && !Accept(strip,size,anchors[i].X-left,slots[i],(approximate&(1<<i))!=0))
+                    slots[i]="";
+            return slots;
+        }
+    }
+}

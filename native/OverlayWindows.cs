@@ -107,11 +107,24 @@ namespace Tide
             if(lobby || waiting)return opt.manual?RescanAction.None:RescanAction.Hero;
             return opt.cards?RescanAction.Cards:RescanAction.None;
         }
-        internal static Rectangle PanelBounds(Size size,float scale,bool waiting,OverlayOptions opt,bool lobby)
+        internal static float PanelScale(Size size, int height)
+        {
+            return Math.Min(Scale(size),size.Height*.91f/height);
+        }
+        internal static Rectangle PanelBounds(Size size,float scale,bool waiting,int panelHeight)
         {
             int width=(int)Math.Ceiling((waiting?OverlayArt.WaitingWidth:OverlayArt.Width)*scale);
-            int height=(int)Math.Ceiling((waiting?OverlayArt.WaitingHeight:OverlayArt.PanelHeight(opt,lobby))*scale);
+            int height=(int)Math.Ceiling(panelHeight*scale);
             return new Rectangle(PanelAt(size,scale,width),new Size(width,height));
+        }
+        internal static float HintScale(Size size)
+        {
+            return Math.Min(Scale(size),size.Height*.323f/OverlayArt.DestinyWidth);
+        }
+        internal static Point AtDestiny(Point anchor,Size size,Size tile)
+        {
+            return new Point(Math.Max(0,Math.Min(size.Width-tile.Width,anchor.X-tile.Width/2)),
+                Math.Min(size.Height-tile.Height,(int)(size.Height*.70)));
         }
         internal static Rectangle RescanAt(Size size,float scale,bool waiting)
         {
@@ -152,7 +165,10 @@ namespace Tide
             hero=data.Hero(config.hero)!=null?config.hero:"157";
             bench=new[]{"157","222","4","99","64","114","22","103","81","67"}.Where(id=>data.Hero(id)!=null).ToArray();
             var chosen=(config.candidates??new string[0]).Where(id=>((Dictionary<string,object>)data.Hero(hero)["augments"]).ContainsKey(id));
-            cards=chosen.Concat(data.Popular(hero,config.stage).Take(9).Where((v,i)=>i==0 || i==3 || i==7))
+            var sample=data.Popular(hero,config.stage).Take(9).Where((v,i)=>i==0 || i==3 || i==7).ToList();
+            if(!chosen.Any() && sample.Count>=2 && data.DestinyItems(hero).Length>0)
+                sample[1]=OverlayData.Destiny;
+            cards=chosen.Concat(sample)
                 .Concat(data.Popular(hero,config.stage)).Distinct().Take(3).ToArray();
             scene=new Bitmap(Path.Combine(Program.SiteDirectory,"assets","sky.png"));
             Text="潮汐海斗  ·  浮窗预览"; Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -175,11 +191,12 @@ namespace Tide
         }
         protected override void OnKeyDown(KeyEventArgs e) { if(e.KeyCode==Keys.Escape)Close();else base.OnKeyDown(e); }
         private bool Waiting { get { return page==0 && !lobbyConfirmed; } }
+        private int PreviewHeight { get { return art.PanelHeight(Waiting?null:hero,opt,page==0); } }
         private bool OverRescan(Point at)
         {
             if(!open || LabelLayout.ActionFor(page==0,Waiting,opt)==RescanAction.None)return false;
             Size area=new Size(ClientSize.Width,ClientSize.Height-54);
-            return LabelLayout.RescanAt(area,LabelLayout.Scale(area),Waiting).Contains(at.X,at.Y-54);
+            return LabelLayout.RescanAt(area,LabelLayout.PanelScale(area,PreviewHeight),Waiting).Contains(at.X,at.Y-54);
         }
         protected override void OnMouseDown(MouseEventArgs e)
         {
@@ -198,10 +215,10 @@ namespace Tide
             base.OnMouseMove(e);
             Cursor=OverRescan(e.Location)?Cursors.Hand:Cursors.Default;
             Size area=new Size(ClientSize.Width,ClientSize.Height-54);
-            float s=LabelLayout.Scale(area);
+            float s=LabelLayout.PanelScale(area,PreviewHeight);
             var point=LabelLayout.Corner(area,s);
             var hot=new Rectangle(point,new Size((int)(50*s),(int)(50*s)));
-            var body=LabelLayout.PanelBounds(area,s,Waiting,opt,page==0);
+            var body=LabelLayout.PanelBounds(area,s,Waiting,PreviewHeight);
             var p=new Point(e.X,e.Y-54);
             if(hot.Contains(p) || (open && body.Contains(p))) {
                 leave.Stop();if(!open){open=true;Invalidate();}
@@ -225,7 +242,9 @@ namespace Tide
             Size size=new Size(frame.Width,frame.Height-54);
             int w=size.Width,h=size.Height;
             g.SetClip(new Rectangle(0,0,w,h),CombineMode.Intersect);
-            float s=LabelLayout.Scale(size);
+            bool waiting=mode==0 && !lobbyConfirmed;
+            string showHero=waiting?null:hero;
+            float s=LabelLayout.PanelScale(size,art.PanelHeight(showHero,opt,mode==0));
             float rs=Math.Max(w/(float)scene.Width,h/(float)scene.Height);
             g.DrawImage(scene,(w-scene.Width*rs)*.5f,(h-scene.Height*rs)*.5f,scene.Width*rs,scene.Height*rs);
             using(var dark=new LinearGradientBrush(new Rectangle(0,0,w,h),Color.FromArgb(123,5,13,25),Color.FromArgb(212,6,14,25),90f))
@@ -270,12 +289,14 @@ namespace Tide
                     string rarity=detail["rarity"].ToString();
                     Label(g,rarity=="prismatic"?"棱彩":rarity=="gold"?"金色":"银色",x,h*.54f,width,25,14,Gold,false,1);
                     using(var tag=art.Badge(hero,id,opt,s)) g.DrawImageUnscaled(tag,LabelLayout.AtCard(anchors[i],size,tag.Size));
+                    if(id==OverlayData.Destiny)
+                        using(var hint=art.DestinyHint(hero,LabelLayout.HintScale(size)))
+                            g.DrawImageUnscaled(hint,LabelLayout.AtDestiny(anchors[i],size,hint.Size));
                 }
-                Label(g,art.Data.Hero(hero)["name"]+"  ·  "+(opt.stage==0?"综合胜率":"第 "+opt.stage+" 轮"),0,h*.76f,w,37,18,White,true,1);
-                Label(g,"可在主窗口选择三张候选符文，再回来查看标注效果",0,h*.76f+43,w,24,13,Gray,false,1);
+                float footer=cards.Contains(OverlayData.Destiny)?h*.88f:h*.76f;
+                Label(g,art.Data.Hero(hero)["name"]+"  ·  "+(opt.stage==0?"综合胜率":"第 "+opt.stage+" 轮"),0,footer,w,34,18,White,true,1);
+                Label(g,"可在主窗口选择三张候选符文，再回来查看标注效果",0,footer+33,w,22,13,Gray,false,1);
             }
-            bool waiting=mode==0 && !lobbyConfirmed;
-            string showHero=waiting?null:hero;
             string message=feedback.Enabled?(mode==0?"已确认英雄":"预览 · "+cards.Length+" 张卡牌"):null;
             using(var tile=expanded?art.Panel(showHero,opt,s,mode==0,message):art.Dock(showHero,s,message))
                 g.DrawImageUnscaled(tile,expanded?LabelLayout.PanelAt(size,s,tile.Width):LabelLayout.DockAt(size,s,tile.Width));
@@ -298,7 +319,7 @@ namespace Tide
                     Draw(g,image.Size,0,true);
                     image.Save(Path.Combine(directory,known?"lobby-selected.png":"lobby-waiting.png"),ImageFormat.Png);
                 }
-                opt.held=art.Data.Popular(hero,0).Take(4).ToArray();
+                opt.held=new[]{OverlayData.Destiny}.Concat(art.Data.Popular(hero,0)).Distinct().Take(4).ToArray();
                 using(var image=new Bitmap(1280,774))using(var g=Graphics.FromImage(image)){
                     Draw(g,image.Size,1,true);
                     image.Save(Path.Combine(directory,"panel-held.png"),ImageFormat.Png);

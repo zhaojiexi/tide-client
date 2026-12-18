@@ -12,7 +12,8 @@ using Windows.Storage.Streams;
 
 namespace Tide
 {
-    // Single worker only. Input is the visible strip containing the offered titles.
+    // Single worker only. Read the title strip first; examine the icon strip
+    // once per changed offer, not on each poll of a stationary selection.
     internal sealed class CardReader
     {
         private const int TileWidth = 464, TileHeight = 112;
@@ -20,6 +21,12 @@ namespace Tide
         private readonly OcrEngine engine;
         private ulong fingerprint;
         private string[] previous;
+        private int approximateSlots;
+        private OfferIconReader icons;
+        private string[] checkedTitles, checkedSlots;
+        private int checkedApproximate;
+        private Size checkedSize;
+        internal bool NeedsIconCheck { get; private set; }
         private static readonly string[] None = new string[0];
         internal string Status { get; private set; }
 
@@ -150,14 +157,59 @@ namespace Tide
         }
 
         // Called on the same worker as Read. Never invalidate an in-flight OCR job.
-        internal void ForgetOffer() { previous=null; fingerprint=0; }
+        internal void ForgetOffer()
+        {
+            previous=checkedTitles=checkedSlots=null;
+            fingerprint=0; NeedsIconCheck=false;
+        }
+
+        internal static Rectangle IconBand(Size client)
+        {
+            int width=Math.Min(client.Width,(int)Math.Ceiling(client.Height*1.18));
+            int top=(int)(client.Height*.20);
+            return new Rectangle((client.Width-width)/2,top,width,Band(client).Top-top);
+        }
+
+        private string[] ReuseIcons(Size client)
+        {
+            if(previous.Length==0){checkedTitles=checkedSlots=null;return None;}
+            if(checkedTitles!=null && checkedSize==client && checkedApproximate==approximateSlots
+               && Same(checkedTitles,previous))
+                return (string[])checkedSlots.Clone();
+            NeedsIconCheck=true;
+            // A missing atlas or a failed capture must never turn tentative
+            // one-character OCR corrections into confirmed offers.
+            var exact=(string[])previous.Clone();
+            for(int i=0;i<exact.Length;i++)if((approximateSlots&(1<<i))!=0)exact[i]="";
+            return exact;
+        }
+
+        private static bool Same(string[] a,string[] b)
+        {
+            if(a==null || b==null || a.Length!=b.Length)return false;
+            for(int i=0;i<a.Length;i++)if(a[i]!=b[i])return false;
+            return true;
+        }
+
+        internal string[] VerifyIcons(Bitmap strip,Size client,string[] ids,string siteDirectory)
+        {
+            if(!NeedsIconCheck || previous==null || ids==null || ids.Length!=previous.Length ||
+               strip==null || strip.Size!=IconBand(client).Size)return ids;
+            if(icons==null)icons=new OfferIconReader(siteDirectory);
+            checkedSlots=icons.Verify(strip,client,previous,approximateSlots);
+            checkedSize=client; checkedTitles=(string[])previous.Clone(); checkedApproximate=approximateSlots;
+            NeedsIconCheck=false;
+            return (string[])checkedSlots.Clone();
+        }
+
         internal string[] Read(Bitmap band, Size client)
         {
+            NeedsIconCheck=false;
             if (engine == null) return None;
             if (band == null || client.Height < 480 || band.Size != Band(client).Size)
             {
                 Status = "选牌识别区域不可用";
-                previous = null;
+                ForgetOffer();
                 return None;
             }
             byte[] sheet;
@@ -169,13 +221,13 @@ namespace Tide
                 int three = Score(data, client, 3), four = Score(data, client, 4);
                 if (three < 2 && four < 3)
                 {
-                    previous = null;
+                    ForgetOffer();
                     Status = "等待选牌";
                     return None;
                 }
                 count = four >= 3 && four > three ? 4 : 3;
                 hash = Signature(data, client, count);
-                if (previous != null && fingerprint == hash) return (string[])previous.Clone();
+                if (previous != null && fingerprint == hash) return ReuseIcons(client);
                 sheet = Stack(data, client, count);
             }
             finally { band.UnlockBits(data); }
@@ -189,10 +241,11 @@ namespace Tide
                 Status = matched >= 2 ? "识别到 " + matched + " 张候选牌" : "等待清晰的选牌标题";
                 previous = matched >= 2 ? found : None;
                 fingerprint = hash;
-                return (string[])previous.Clone();
+                return ReuseIcons(client);
             }
             catch (Exception)
             {
+                ForgetOffer();
                 Status = "Windows 中文文字识别暂时不可用";
                 return None;
             }
@@ -221,13 +274,14 @@ namespace Tide
                 }
             }
             var ids = new string[count];
+            approximateSlots=0;
             var seen = new HashSet<string>();
             int exact = 0;
             for (int i = 0; i < count; ++i)
             {
                 string key = Clean(read[i]);
                 if (titles.TryGetValue(key, out ids[i])) { if (ids[i].Length > 0) ++exact; }
-                else ids[i] = Approximate(key);
+                else { ids[i] = Approximate(key); approximateSlots |= 1 << i; }
                 if (ids[i].Length > 0 && !seen.Add(ids[i])) return None;
             }
             return exact > 0 ? ids : None;

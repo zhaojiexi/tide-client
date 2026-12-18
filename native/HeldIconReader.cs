@@ -362,6 +362,32 @@ namespace Tide
             return strokes >= 8 && fresh * 5 >= strokes * 4 ? found : null;
         }
 
+        // The caller has independently identified the full tooltip title.
+        // Only test that one shape, and only directly under the pointer. This
+        // is not a general fallback for MatchPending: shared glyphs alone
+        // must never resolve an offer.
+        internal bool SupportsTitle(Bitmap crop, Size gameSize, Point cursor, string id)
+        {
+            Icon icon;
+            if (crop == null || id == null || !icons.TryGetValue(id, out icon) || !icon.BrightStrokes ||
+                !new Rectangle(Point.Empty, crop.Size).Contains(cursor) ||
+                gameSize.Height < 600 || gameSize.Height > 8640) return false;
+            int scale = (gameSize.Height + 1199) / 1200;
+            int radius = gameSize.Height / 20 + 2;
+            var box = Rectangle.Intersect(new Rectangle(Point.Empty, crop.Size),
+                new Rectangle(cursor.X - radius, cursor.Y - radius, 2 * radius + 1, 2 * radius + 1));
+            int width = box.Width / scale, height = box.Height / scale;
+            byte[] gray;
+            using (var vicinity = crop.Clone(box, PixelFormat.Format32bppArgb))
+                gray = Gray(vicinity, scale, width, height);
+            int budget = 2000;
+            Hit hit = Find(icon, gray, width, height, gameSize.Height / scale, false, ref budget);
+            if (hit == null || hit.Multiple || hit.Score < .88) return false;
+            var glyph = new Rectangle(box.X + hit.Origin % width * scale, box.Y + hit.Origin / width * scale,
+                                      hit.Size * scale, hit.Size * scale);
+            return glyph.Contains(cursor);
+        }
+
         // Delayed verification has no before-image. Require an unambiguous
         // glyph across the full atlas as well as a single match in this offer.
         internal string MatchPending(Bitmap crop, Size gameSize, string[] candidates, string[] held)

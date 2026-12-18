@@ -31,6 +31,9 @@ namespace Tide
     // A snapshot is read once, away from the UI thread, and reused for all labels.
     internal sealed class OverlayData
     {
+        internal const string Destiny = "3081";
+        private static readonly object[][] EmptyItems = new object[0][];
+        private readonly Dictionary<string,object[][]> firstItems=new Dictionary<string,object[][]>();
         internal readonly Map Heroes, Augments, Items;
         internal readonly string Day, Patch, SupplementDay;
         internal readonly int Games;
@@ -40,6 +43,16 @@ namespace Tide
             var serializer = new JavaScriptSerializer { MaxJsonLength = 33554432, RecursionLimit = 48 };
             var doc = (Map)serializer.DeserializeObject(File.ReadAllText(path));
             Heroes = (Map)doc["heroes"]; Augments = (Map)doc["augments"]; Items = (Map)doc["items"];
+            foreach(string id in Heroes.Keys) {
+                // Only ARAMKit's hero + augment + first-item observations qualify.
+                // Never substitute generic item win rates or build-route totals.
+                firstItems[id]=Rows(Hero(id),"destinyItems")
+                    .Where(r=>r.Length==3 && r[0] is int && Items.ContainsKey(Id(r[0])) &&
+                        r[2] is int && Count(r[2])>0 && (r[1] is decimal || r[1] is double || r[1] is int) &&
+                        Rate(r[1])>=0 && Rate(r[1])<=1)
+                    .OrderByDescending(r=>Rate(r[1])).ThenByDescending(r=>Count(r[2])).ThenBy(r=>Count(r[0]))
+                    .GroupBy(r=>Id(r[0])).Select(g=>g.First()).Take(3).ToArray();
+            }
             Day = (string)doc["date"]; Patch = (string)doc["patch"]; Games = Convert.ToInt32(doc["matches"]);
             // Public snapshots from older collectors lack these two optional tables.
             // A newer patch must never inherit a previous patch's recommendations.
@@ -72,6 +85,10 @@ namespace Tide
             return n >= 10000 ? (n / 10000.0).ToString("0.#") + "万" : n.ToString("#,0");
         }
         internal Map Hero(string id) { return id != null && Heroes.ContainsKey(id) ? (Map)Heroes[id] : null; }
+        internal object[][] DestinyItems(string hero) {
+            object[][] rows;
+            return hero!=null && firstItems.TryGetValue(hero,out rows)?rows:EmptyItems;
+        }
         internal string Aug(string id) { return Augments.ContainsKey(id) ? (string)((Map)Augments[id])["name"] : "未知符文"; }
         internal static IEnumerable<object[]> Rows(Map map, string field)
         {
@@ -117,11 +134,14 @@ namespace Tide
             White = Color.FromArgb(240,244,249), Gray = Color.FromArgb(172,188,209), Dim = Color.FromArgb(133,153,178);
         private static readonly Color Border = Color.FromArgb(92,120,149);
         internal const int Width = 362, Height = 657, WaitingWidth = 308, WaitingHeight = 96;
-        internal static int PanelHeight(OverlayOptions opt,bool lobby=false)
+        internal const int DestinyWidth=264;
+        private int DestinyHeight(string hero) { return 35+27*Math.Max(1,Data.DestinyItems(hero).Length); }
+        internal int PanelHeight(string hero,OverlayOptions opt,bool lobby)
         {
+            if(hero==null)return WaitingHeight;
             if(lobby)return 585;
             int count=opt.held==null?0:Math.Min(6,opt.held.Length);
-            return 579+26*((count+1)/2);
+            return 579+26*((count+1)/2)+(count>0 && opt.held.Contains(OverlayData.Destiny)?DestinyHeight(hero)+5:0);
         }
 
         internal OverlayArt(OverlayData data)
@@ -246,6 +266,35 @@ namespace Tide
                 if(pair!=null) Text(g,"搭配 "+OverlayData.Pct(pair[2])+"  ·  "+OverlayData.Short(pair[3])+" 场",6,47,178,22,12,Gold,true,1);
             });
         }
+        internal Bitmap DestinyHint(string hero,float scale)
+        {
+            int height=DestinyHeight(hero);
+            return Tile(DestinyWidth,height,scale,g=>{
+                Box(g,1,1,DestinyWidth-2,height-2,9,Color.FromArgb(244,13,22,34),Color.FromArgb(174,143,81));
+                DrawDestiny(g,hero,0,DestinyWidth);
+            });
+        }
+        private void DrawDestiny(Graphics g,string hero,int y,int width)
+        {
+            var rows=Data.DestinyItems(hero);
+            Text(g,"命运之武器 · 首件",11,y+3,138,24,13,Gold,true);
+            if(rows.Length==0) {
+                Text(g,"该英雄暂无首件专项统计",11,y+27,width-22,26,12,Gray);
+                return;
+            }
+            Text(g,"胜率",width-125,y+3,51,24,11,Gray,false,2);
+            Text(g,"场次",width-73,y+3,62,24,11,Gray,false,2);
+            y+=28;
+            foreach(var row in rows) {
+                string item=OverlayData.Id(row[0]);
+                Icon(g,"items",item,11,y+2,21);
+                Text(g,Data.Items[item].ToString(),37,y,width-162,25,12,White);
+                Text(g,(OverlayData.Rate(row[1])*100).ToString("0.00",CultureInfo.InvariantCulture)+"%",
+                     width-130,y,56,25,12,Mint,true,2);
+                Text(g,OverlayData.Count(row[2]).ToString("N0",CultureInfo.InvariantCulture),width-73,y,62,25,12,Gray,false,2);
+                y+=27;
+            }
+        }
         private void Equipment(Graphics g,int y,string label,IEnumerable<object[]> rows)
         {
             Text(g,label,14,y,73,27,12,Gray,true);
@@ -265,7 +314,7 @@ namespace Tide
                 Text(g,heroFeedback??"等待确认本局英雄",14,11,280,28,16,Gold,true);
                 Text(g,lobby?"选好英雄后点击右侧按钮":"也可在主窗口手动锁定英雄",14,51,184,27,13,Gray);
             });
-            int height=PanelHeight(opt,lobby);
+            int height=PanelHeight(hero,opt,lobby);
             return Tile(Width,height,scale,g=>{
                 int alpha=opt.opacity==0?146:opt.opacity==2?255:221;
                 Box(g,1,1,Width-2,height-2,12,Color.FromArgb(alpha,16,19,27),Color.FromArgb(160,119,136,160));
@@ -344,6 +393,11 @@ namespace Tide
                         int tx=15+(i%2)*170,ty=535+(i/2)*26;
                         Icon(g,"augments",held[i],tx,ty,21);
                         Text(g,Data.Aug(held[i]),tx+26,ty,141,21,12,White);
+                    }
+                    if(held.Contains(OverlayData.Destiny)){
+                        int top=height-40-DestinyHeight(hero);
+                        Line(g,top-3);
+                        DrawDestiny(g,hero,top,Width);
                     }
                 }
                 Line(g,height-40);

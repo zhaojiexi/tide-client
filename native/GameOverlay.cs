@@ -39,6 +39,8 @@ namespace Tide
         private LobbyReader lobby;
         private CardReader reader;
         private HeldIconReader heldReader;
+        private HeldTooltipReader tooltipReader;
+        private readonly HeldTooltipGate tooltipGate=new HeldTooltipGate();
         private readonly HeldTracker heldTracker=new HeldTracker();
         private readonly RecoveryHistory recovery=new RecoveryHistory();
         private string[] baselineIds;
@@ -82,7 +84,7 @@ namespace Tide
             HideAll();ClearLabels();
             art.Dispose();art=nextArt;data=value;queuedData=null;
             names=data.Augments.Keys.ToDictionary(id=>id,id=>data.Aug(id));
-            reader=null;nextScan=nextHud=0;
+            reader=null;tooltipReader=null;nextScan=nextHud=0;
             if(data.Hero(current)==null){current=null;hudConfirmed=false;}
         }
         internal void Configure(OverlayOptions value)
@@ -142,6 +144,7 @@ namespace Tide
         }
         private void ClearHeldCheck()
         {
+            tooltipGate.Reset();
             heldTracker.Clear();
             baselineIds=null;baselinePixels=null;
         }
@@ -314,9 +317,11 @@ namespace Tide
         {
             if(!opt.panel || refreshRemaining>0 || heroRemaining>0){expanded=false;return;}
             var mouse=Cursor.Position;mouse.Offset(-bounds.X,-bounds.Y);
-            float s=LabelLayout.Scale(bounds.Size);
+            string hero=PanelHero;
+            int height=art.PanelHeight(hero,opt,kind==1);
+            float s=LabelLayout.PanelScale(bounds.Size,height);
             var hotspot=new Rectangle(LabelLayout.Corner(bounds.Size,s),new Size((int)(s*50),(int)(s*50)));
-            var wide=LabelLayout.PanelBounds(bounds.Size,s,PanelHero==null,opt,kind==1);
+            var wide=LabelLayout.PanelBounds(bounds.Size,s,hero==null,height);
             if(hotspot.Contains(mouse) || (expanded && wide.Contains(mouse))){
                 if(!expanded && kind==2 && opt.cards && current!=null)recovery.Trigger(now,false);
                 expanded=true;exitAt=now+1000;
@@ -363,6 +368,10 @@ namespace Tide
             var pending=verify && !heldTracker.Pending ? recovery.Due(clock.ElapsedMilliseconds) : new string[0][];
             int generation=recovery.Generation;
             var recovered=new string[pending.Length];
+            Point cursor=Cursor.Position;cursor.Offset(-area.Left,-area.Top);
+            bool checkTip=tooltipGate.Due(clock.ElapsedMilliseconds,area.Size,cursor,
+                verify && !refresh && !expanded && misses>=2 && recovery.HasClosed && current==opt.hero);
+            string[] tipIds=checkTip?recovery.TooltipCandidates(held):null;
             // Snapshot the immutable references for this job. The UI thread discards
             // results from an old game, manual correction, focus change or rescan.
             string[] beforeIds=baselineIds;
@@ -371,6 +380,7 @@ namespace Tide
                 LobbyResult found=null;
                 string hudHero=null;
                 string match=null;
+                string tipMatch=null;
                 string[] offer=new string[0];
                 await Task.Run(()=>{
                     if(mode==1){found=ReadLobby(window,area,checkPlayer,forget);return;}
@@ -382,6 +392,22 @@ namespace Tide
                         if(reader==null)reader=new CardReader(names);
                         if(refresh)reader.ForgetOffer();
                         using(var band=Crop(window,area,CardReader.Band(area.Size)))offer=reader.Read(band,area.Size);
+                        if(data.IconsCurrent && reader.NeedsIconCheck){
+                            try{
+                                using(var icons=Crop(window,area,CardReader.IconBand(area.Size)))
+                                    offer=reader.VerifyIcons(icons,area.Size,offer,Program.SiteDirectory);
+                            } catch(OperationCanceledException){throw;}
+                              catch(Exception ex){Program.SmokeLog("Offer icons: "+ex.GetType().Name);}
+                        }
+                        if(checkTip && tipIds.Length>0 && offer.Length==0){
+                            try{
+                                if(heldReader==null)heldReader=new HeldIconReader(Program.SiteDirectory);
+                                if(tooltipReader==null)tooltipReader=new HeldTooltipReader(names,heldReader);
+                                using(var crop=Crop(window,area,HeldTooltipReader.Area(area.Size,cursor)))
+                                    tipMatch=tooltipReader.Read(crop,area.Size,cursor,tipIds);
+                            } catch(OperationCanceledException){throw;}
+                              catch(Exception ex){Program.SmokeLog("Held title: "+ex.GetType().Name);}
+                        }
                         if(verify && offer.Length>0 && (beforeIds==null || !beforeIds.SequenceEqual(offer))){
                             beforeIds=(string[])offer.Clone();before=null;
                             if(offer.Length>=3 && offer.All(id=>!String.IsNullOrEmpty(id)) && !offer.Any(held.Contains)){
@@ -436,6 +462,7 @@ namespace Tide
                     if(cards && opt.cards){
                         string[] oldSlots=visible;
                         AcceptOffer(offer);
+                        if(offer.Length>0)tooltipGate.Reset();
                         if(current!=null && misses==0 && !oldSlots.SequenceEqual(visible) && LastOffer!=null)
                             LastOffer(current,visible.Where(id=>!String.IsNullOrEmpty(id)).ToArray(),opt.sessionRevision);
                         if(verify && current==opt.hero){
@@ -449,6 +476,12 @@ namespace Tide
                             }
                             if(pending.Length>0 && generation==recovery.Generation)
                                 RecordHeld(recovery.Verify(pending,recovered,now),now);
+                            if(checkTip && offer.Length==0 && misses>=2 && !expanded){
+                                Point latest=Cursor.Position;latest.Offset(-area.Left,-area.Top);
+                                string picked=tooltipGate.Verify(now,latest,tipMatch);
+                                if(picked!=null && recovery.TooltipCandidates(opt.held).Contains(picked))
+                                    RecordHeld(new[]{picked},now);
+                            }
                             if(misses>=2 && !heldTracker.Pending){baselineIds=null;baselinePixels=null;}
                         }
                     }
@@ -473,6 +506,7 @@ namespace Tide
             var added=found.Distinct().Where(id=>data.Augments.ContainsKey(id) &&
                 !ids.Contains(id) && !recovery.Blocked(id)).Take(6-ids.Length).ToArray();
             if(added.Length==0)return;
+            tooltipGate.Reset();
             opt.held=ids.Concat(added).ToArray();
             recovery.Sync(ids,opt.held);
             lastRendered=null;feedback=added.Length==1?"已拿 · "+data.Aug(added[0]):"已补记 "+added.Length+" 张";feedbackUntil=now+2300;
@@ -531,8 +565,12 @@ namespace Tide
                     if(string.IsNullOrEmpty(visible[i]))continue;
                     using(var badge=art.Badge(current,visible[i],opt,s))
                         ShowTile(n++,badge,LabelLayout.AtCard(points[i],bounds.Size,badge.Size));
+                    if(visible[i]==OverlayData.Destiny)
+                        using(var hint=art.DestinyHint(current,LabelLayout.HintScale(bounds.Size)))
+                            ShowTile(n++,hint,LabelLayout.AtDestiny(points[i],bounds.Size,hint.Size));
                 }
             }
+            s=LabelLayout.PanelScale(bounds.Size,art.PanelHeight(hero,opt,kind==1));
             if(opt.panel) {
                 using(var panel=expanded?art.Panel(hero,opt,s,kind==1,feedback):art.Dock(hero,s,feedback))
                     ShowTile(n++,panel,expanded?LabelLayout.PanelAt(bounds.Size,s,panel.Width):LabelLayout.DockAt(bounds.Size,s,panel.Width));

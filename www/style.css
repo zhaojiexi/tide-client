@@ -196,6 +196,18 @@ h1 { font-size:28px; font-weight:700; letter-spacing:1px; line-height:1.45; }
 .item-row small { min-width:93px; text-align:right; font-size:13px; }
 .sample-low b,.sample-low small { color:#cead76; }
 .sample-low small { white-space:nowrap; }
+.destiny .panel-title { padding:15px 0 10px; gap:6px; }
+.destiny h2 { font-size:15px; gap:7px; }
+.destiny>small { display:block; margin-bottom:10px; }
+.destiny .item-row { padding:6px 0; min-height:42px; }
+.destiny .item-row img { width:29px; height:29px; }
+.destiny-summary { padding:0 16px 6px; }
+.collection .destiny-summary { padding:0; border:0; border-top:1px solid var(--line); border-radius:0; }
+.destiny-summary .item-row { display:grid; grid-template-columns:29px minmax(0,1fr) auto; gap:0 9px; font-size:13px; }
+.destiny-summary .item-row :is(img,span) { grid-row:span 2; overflow-wrap:anywhere; }
+.destiny-summary .item-row b,.destiny-summary .item-row small { grid-column:3; line-height:1.4; }
+.destiny-summary .item-row small { min-width:0; font-size:12px; }
+.right-panel>.destiny-summary + .preview { min-height:max-content; }
 .build-row>div { display:flex; gap:10px; align-items:center; color:var(--muted); }
 kbd { font:600 15px "Segoe UI"; border:1px solid #364863; background:#202d42; color:#c5e2ff; border-radius:6px; padding:2px 7px; margin:0 9px 0 4px; }
 dialog { background:#131e2e; color:var(--text); border:1px solid #31425b; padding:22px; width:min(490px,90vw); max-height:86vh; box-shadow:0 25px 100px #0009; border-radius:17px; }
