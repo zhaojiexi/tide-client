@@ -97,7 +97,8 @@ using System.Reflection;
         '/reference:System.Drawing.dll','/reference:System.Windows.Forms.dll',
         '/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll',
         '/reference:System.Net.Http.dll','/reference:System.Web.Extensions.dll',
-        "/resource:$archive,site.zip", "/resource:$stage\WebView2Loader.dll,WebView2Loader.dll")
+        "/resource:$archive,site.zip", "/resource:$stage\WebView2Loader.dll,WebView2Loader.dll",
+        "/resource:$PSScriptRoot\native\update-key.xml,update-key.xml")
     foreach ($kind in @('Core','WinForms')) {
         $name = "Microsoft.Web.WebView2.$kind.dll"
         $compilerArgs += "/reference:$stage\$name"

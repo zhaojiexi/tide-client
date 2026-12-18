@@ -9,9 +9,12 @@ const state = {
   minimum: Number(localStorage.getItem('minimum') ?? 200),
   favorites: JSON.parse(localStorage.getItem('favorites') || '[]'),
   autoUpdate: localStorage.getItem('autoUpdate') !== 'false',
+  autoClientUpdate: localStorage.getItem('autoClientUpdate') !== 'false',
   itemSort: 'games', pairSort: 'games', buildStyle:'', buildPage:'routes'
 };
-const settings = { version: '0.1.1', source: '', status: 'ready', message: '' };
+const settings = { version: '0.1.2', source: '', status: 'ready', message: '' };
+const client = { status:'idle', latest:'', message:'' };
+let startupCheckHandled = false;
 const labels = { all:'全部', prismatic:'棱彩', gold:'金色', silver:'银色' };
 const rounds = ['综合','第一轮','第二轮','第三轮','第四轮'];
 let data;
@@ -31,6 +34,7 @@ const symbols = {
   plus:'M5 12h14M12 5v14', close:'M6 6l12 12M18 6 6 18', check:'M4 12l5 5L20 6',
   sort:'M12 4v16m-5-5 5 5 5-5',
   reset:'M4 11a8.5 8.5 0 1 1 2 7M4 5v6h6',
+  download:'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
   refresh:'M3 11a9 9 0 0 1 15-6l3 3m0-5v5h-5M21 13a9 9 0 0 1-15 6l-3-3m0 5v-5h5',
   settings:'M9 3h6l.6 2.3 2.1 1.3 2.4-.6 2.5 4-1.8 1.8V14l1.5 1.7-2.7 4-2.3-.7-2.1 1-.5 2H9.3l-.6-2-2.1-1-2.3.7-2.6-4L3.3 14v-2.2l-1.8-1.7L4 6l2.4.6 2.1-1.3z M15.5 12.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
   filter:'M4 7h8m4 0h4M4 17h3m4 0h9M12 5v4m-5 6v4',
@@ -86,7 +90,9 @@ function topBar() {
   return `<header><div class="wrap top">
     <button class="brand" ${action('page','rank')}><img src="mark.svg" width="36" height="36" alt="">潮汐海斗</button>
     <nav>${links.map(([id,glyph,name])=>`<button class="${state.page===id?'active':''}" ${action('page',id)}>${icon(glyph)}${name}</button>`).join('')}</nav>
-    <div class="spacer"></div><button class="data-status" ${action('settings')}><i></i>${escapeText(data.patch)}<span>·</span>数据 ${escapeText(data.date.slice(5).replace('-','/'))}</button>
+    <div class="spacer"></div>
+    <button id="client-badge" class="client-badge" ${action('client-review')} hidden>${icon('download',15)}<span></span></button>
+    <button class="data-status" ${action('settings')}><i></i>${escapeText(data.patch)}<span>·</span>数据 ${escapeText(data.date.slice(5).replace('-','/'))}</button>
     ${iconBtn('settings','settings','数据与设置')}</div></header>`;
 }
 function banner() {
@@ -258,6 +264,7 @@ function render(preserve=false) {
     ${ranking?`${rankPanel()}<aside class="scroll right-panel">${comparePanel()}${pairsPanel(true)}</aside>`:
      `${pairsPanel(false)}${pairGuide()}`}</div>`;
   root.innerHTML = `${topBar()}<main class="wrap">${banner()}${content}</main>`;
+  syncClientControls();
   if (scroll && ranking) document.querySelector('#ranking-rows').scrollTop=scroll;
 }
 
@@ -314,10 +321,19 @@ function pairDetail(value) {
 }
 function showSettings() {
   openModal('数据与设置',`<div class="settings scroll">
-    <div class="app-version"><img src="mark.svg" width="36" alt=""><b>潮汐海斗</b><small>v${escapeText(settings.version)}</small></div>
+    <div class="client-settings">
+      <div class="app-version"><img src="mark.svg" width="36" alt=""><b>潮汐海斗</b><small id="client-version">v${escapeText(settings.version)}</small>
+        <button id="client-check" class="outline" ${action('client-check')}>${icon('refresh',14)}检查客户端更新</button>
+      </div>
+      <div class="client-feedback">
+        <p id="client-status" role="status"></p>
+        <button class="link" id="client-review" ${action('client-review')} hidden>查看更新${icon('right',14)}</button>
+      </div>
+      <label class="checkline"><input type="checkbox" id="auto-client-update" ${state.autoClientUpdate?'checked':''}>启动时检查客户端更新</label>
+    </div>
     <div class="data-card">
       <div><strong>${escapeText(data.patch)} · 全分段</strong><p>统计截至 ${escapeText(data.date)} · ${count(data.matches)} 场</p></div>
-      <button id="check" class="outline" ${action('update')}>${icon('refresh',14)}检查更新</button>
+      <button id="check" class="outline" ${action('update')}>${icon('refresh',14)}检查数据更新</button>
     </div>
     <p id="status-text" role="status"></p>
     <label class="checkline"><input type="checkbox" id="auto-update" ${state.autoUpdate?'checked':''}>启动时检查数据更新</label>
@@ -326,10 +342,74 @@ function showSettings() {
       <button class="primary" ${action('save-source')}>保存</button></div>
     <p>GitHub 公开仓库支持 jsDelivr 备用下载，也可填写 GitLab 或极狐 GitLab 的公开项目。清空地址后保存，即可离线使用内置数据。</p>
     <h3>数据与素材来源</h3>
-    <p>ARAMKit（aramkit.cn）提供英雄、各轮符文、组合及出装统计。英雄与符文资料参考 czgreat/aramhex-data（CC BY-NC 4.0）及腾讯公开资料，整理于 ${escapeText(data.publicDate)}。</p>
-    <p>游戏名称与图标归 Riot Games、腾讯及相应权利人所有。数据仅供非商业使用。</p>
+    <p>英雄、各轮符文、组合、出装与加点统计来自 ARAMKit（aramkit.cn），统计截至 ${escapeText(data.date)}。游戏图标取自腾讯公开游戏资料，权利归原权利人所有。</p>
+    <p>数据仅供非商业使用。</p>
     </div>`,'configuration');
+  syncClientControls();
   updateMessage();
+}
+function clientBusy() {
+  return ['checking','downloading','installing'].includes(client.status);
+}
+function syncClientControls() {
+  const available = client.status==='available' && !!client.latest;
+  const installing = client.status==='downloading' || client.status==='installing';
+  const badge = root.querySelector('#client-badge');
+  if (badge) {
+    badge.hidden = !available && !installing;
+    badge.querySelector('span').textContent = installing ? (client.status==='downloading'?'下载中':'正在安装') : '有新版本';
+    badge.title = available ? '查看客户端更新 v'+client.latest : client.message;
+  }
+  if (!modal.open) return;
+  if (modal.classList.contains('configuration')) {
+    modal.querySelector('#client-version').textContent = 'v'+settings.version;
+    modal.querySelector('#client-check').disabled = clientBusy();
+    modal.querySelector('#client-review').hidden = !available;
+    const feedback = modal.querySelector('#client-status');
+    feedback.textContent = available ? '可更新至 v'+client.latest : client.message;
+    feedback.classList.toggle('warning', client.status==='error');
+  }
+  if (modal.classList.contains('client-dialog')) {
+    modal.querySelector('#install-client').disabled = !available;
+    modal.querySelector('#later-client').textContent = available ? '稍后更新' : '关闭';
+    const feedback = modal.querySelector('#install-status');
+    feedback.textContent = available ? '' : client.message;
+    feedback.classList.toggle('warning', client.status==='error');
+    modal.querySelector('#restart-note').hidden = !available;
+    modal.querySelector('#install-client').hidden = !available;
+  }
+}
+function showClientUpdate() {
+  if (!client.latest || !['available','downloading','installing'].includes(client.status)) return;
+  openModal('客户端更新',`<div class="detail scroll">
+    <div class="app-version"><img src="mark.svg" width="36" alt=""><b>潮汐海斗</b>
+      <small>v${escapeText(settings.version)}</small>${icon('arrow',16)}<strong>v${escapeText(client.latest)}</strong></div>
+    <p id="restart-note">更新后客户端会重启，本局已拿符文和候选记录将清空。请先截图保存当前对局，或等本局结束再更新。</p>
+    <p id="install-status" role="status"></p>
+    <div class="modal-actions">
+      <button class="link" ${action('client-releases')}>查看发布页${icon('right',14)}</button>
+      <button id="later-client" class="outline" ${action('close')}>稍后更新</button>
+      <button id="install-client" class="primary" ${action('client-install')}>${icon('download',15)}更新并重启</button>
+    </div>
+  </div>`,'client-dialog');
+  syncClientControls();
+}
+function checkClient(automatic) {
+  if (!bridge || clientBusy()) return;
+  client.status = 'checking';
+  client.message = '正在检查客户端更新…';
+  syncClientControls();
+  bridge.postMessage(automatic ? 'client-check-auto' : 'client-check');
+}
+function receiveClient(info) {
+  if (!['checking','available','current','error','downloading','installing'].includes(info.status)) return;
+  const wasInstalling = client.status==='downloading' || client.status==='installing';
+  client.status = info.status;
+  if (info.version) settings.version = info.version;
+  client.latest = info.latest || (wasInstalling ? client.latest : '');
+  client.message = info.message || '';
+  syncClientControls();
+  if (wasInstalling && info.status==='error' && !modal.open) toast(client.message || '客户端更新失败，请在设置中重试');
 }
 function updateMessage() {
   const statusText = document.querySelector('#status-text');
@@ -387,6 +467,16 @@ document.addEventListener('click', event=>{
     case 'close': modal.close();return;
     case 'page': state.page=v;keep=false;break;
     case 'settings': showSettings();return;
+    case 'client-check': checkClient(false);return;
+    case 'client-review': showClientUpdate();return;
+    case 'client-releases': bridge?.postMessage('client-releases');return;
+    case 'client-install':
+      if (!bridge || client.status!=='available' || !client.latest || !modal.open || !modal.classList.contains('client-dialog')) return;
+      client.status='downloading';
+      client.message='正在下载客户端更新…';
+      syncClientControls();
+      bridge.postMessage('client-install');
+      return;
     case 'save-source':
       if (!bridge) return toast('请在 Windows 客户端中设置数据仓库');
       bridge.postMessage('source:'+document.querySelector('#source').value.trim());
@@ -468,6 +558,10 @@ document.addEventListener('input',event=>{
     state.autoUpdate=event.target.checked;
     localStorage.setItem('autoUpdate',String(state.autoUpdate));
   }
+  if (id==='auto-client-update') {
+    state.autoClientUpdate=event.target.checked;
+    localStorage.setItem('autoClientUpdate',String(state.autoClientUpdate));
+  }
 });
 async function loadStats() {
   for(const folder of ['current','data']) {
@@ -490,8 +584,10 @@ async function loadStats() {
 async function startup() {
   await loadStats();
   if (!bridge) return;
+  if (data && root.querySelector('#ranking-rows')) bridge.postMessage('app-ready');
   bridge.addEventListener('message',async event=>{
     const info=event.data;
+    if (info?.type==='client') return receiveClient(info);
     if (info.type!=='status') return;
     Object.assign(settings,info);
     liveMessage=info.message||'';
@@ -501,6 +597,10 @@ async function startup() {
       if (info.status==='updated') toast('数据更新完成');
     }
     updateMessage();
+    if (info.status==='ready' && !startupCheckHandled) {
+      startupCheckHandled = true;
+      if (state.autoClientUpdate) checkClient(true);
+    }
     if ((info.status==='ready'&&state.autoUpdate || info.status==='saved')&&info.source) askUpdate();
   });
   bridge.postMessage('settings');

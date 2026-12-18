@@ -19,6 +19,8 @@ namespace Tide
         private readonly JavaScriptSerializer json = new JavaScriptSerializer();
         private Statistics stats;
         private bool busy;
+        private bool clientBusy, checkedOnLaunch;
+        private ReleaseUpdater.Package offered;
         private bool testing;
         internal int ExitCode { get; private set; }
 
@@ -56,7 +58,7 @@ namespace Tide
         {
             try
             {
-                if (Program.SmokeTest) Watchdog();
+                if (Program.SmokeTest || Program.UpdateId != null) Watchdog();
                 var dataTask = Task.Run(() => Statistics.Open());
                 CoreWebView2Environment.SetLoaderDllFolderPath(Program.SdkDirectory);
                 var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Program.AppHome, "webview"));
@@ -155,16 +157,82 @@ namespace Tide
             Program.SmokeLog("status=" + state + " " + message);
         }
 
+        private void ClientStatus(string state, string message)
+        {
+            if (stopping.IsCancellationRequested) return;
+            var payload = new { type = "client", version = Program.Version, latest = offered == null ? "" : offered.version,
+                                status = state, message = message };
+            browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(payload));
+            Program.SmokeLog("client=" + state + " " + message);
+        }
+
+        private async Task ClientRequest(string request)
+        {
+            if (clientBusy) return;
+            bool install = request == "client-install";
+            if (request == "client-check-auto")
+            {
+                if (checkedOnLaunch) return;
+                checkedOnLaunch = true;
+            }
+            clientBusy = true;
+            try
+            {
+                if (request == "client-releases")
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo {
+                        FileName = ReleaseUpdater.Releases + "/latest", UseShellExecute = true });
+                }
+                else if (install && offered != null && !Program.SmokeTest)
+                {
+                    ClientStatus("downloading", "正在下载并校验新版本…");
+                    await ReleaseUpdater.Install(offered, stopping.Token);
+                    if (stopping.IsCancellationRequested) return;
+                    ClientStatus("installing", "已通过签名校验，正在重启…");
+                    Close();
+                }
+                else if (request == "client-check" || request == "client-check-auto")
+                {
+                    offered = null;
+                    ClientStatus("checking", "正在检查客户端更新…");
+                    offered = await ReleaseUpdater.Check(stopping.Token);
+                    if (offered == null) ClientStatus("current", "客户端已是最新版本。");
+                    else ClientStatus("available", "有新版本可用。");
+                }
+            }
+            catch (Exception ex)
+            {
+                if (stopping.IsCancellationRequested) return;
+                Program.SmokeLog("Release check: " + ex.GetType().Name);
+                ClientStatus("error", install ? "更新未完成，原程序已保留。请检查网络和程序目录写入权限。"
+                    : "暂时无法验证 GitHub 发布版本，可稍后再试。");
+            }
+            finally { clientBusy = false; }
+        }
+
         private async void OnMessage(object sender, CoreWebView2WebMessageReceivedEventArgs args)
         {
             if (!IsPage(args.Source)) return;
             string request;
             try { request = args.TryGetWebMessageAsString(); }
             catch (ArgumentException) { return; }
+            if (string.IsNullOrEmpty(request)) return;
+            if (request.StartsWith("client-", StringComparison.Ordinal)) { await ClientRequest(request); return; }
+            if (request == "app-ready" && Program.UpdateId != null)
+            {
+                ReleaseUpdater.Ready(Program.UpdateId);
+                Program.UpdateId = null;
+                return;
+            }
             if (busy) { Status("checking", "正在检查统计数据…"); return; }
             if (request == "settings")
             {
                 Status("ready", stats.Source.Length == 0 ? "正在使用内置数据。" : "已加载本地统计。");
+                if (Program.RolledBack)
+                {
+                    Program.RolledBack = false;
+                    MessageBox.Show(this, "新版程序未能正常启动，已经恢复到上一个版本。", Program.Title);
+                }
                 return;
             }
             if (request != "update" && !request.StartsWith("source:", StringComparison.Ordinal)) return;
@@ -203,7 +271,8 @@ namespace Tide
         private async void Watchdog()
         {
             await Task.Delay(45000);
-            if (!stopping.IsCancellationRequested) Fail(new TimeoutException("WebView2 启动超时。"));
+            if (!stopping.IsCancellationRequested && (Program.SmokeTest || Program.UpdateId != null))
+                Fail(new TimeoutException("WebView2 启动超时。"));
         }
 
         private async void Loaded(object sender, CoreWebView2NavigationCompletedEventArgs args)

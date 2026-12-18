@@ -17,6 +17,8 @@ namespace Tide
         internal static readonly string Version = Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
         internal static string AppHome, SiteDirectory, SdkDirectory, ScreenshotPath;
         internal static bool SmokeTest;
+        internal static string UpdateId;
+        internal static bool RolledBack;
         private static readonly object SmokeLogGate = new object();
 
         [DllImport("user32.dll")]
@@ -30,6 +32,13 @@ namespace Tide
         {
             try
             {
+                if (args.Length > 0 && args[0] == "--apply-update") return ReleaseUpdater.Apply(args);
+                if (args.Length == 2 && ReleaseUpdater.ValidId(args[1]))
+                {
+                    if (args[0] == "--updated") UpdateId = args[1];
+                    RolledBack = args[0] == "--rollback";
+                    if (RolledBack) ReleaseUpdater.CleanHelper(args[1], true);
+                }
                 SmokeTest = args.Length > 0 && args[0] == "--smoke-test";
                 AppHome = SmokeTest
                     ? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "smoke-profile")
@@ -80,7 +89,7 @@ namespace Tide
         internal static void ShowFailure(Exception error)
         {
             if (SmokeTest) SmokeLog(error.ToString());
-            else MessageBox.Show("启动失败。请确认能够写入本机缓存，并已安装 Microsoft Edge WebView2 运行时。\n\n"
+            else if (UpdateId == null) MessageBox.Show("启动失败。请确认能够写入本机缓存，并已安装 Microsoft Edge WebView2 运行时。\n\n"
                 + error.GetBaseException().Message, Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
