@@ -260,3 +260,100 @@ try {
     Assert-TideOverlay ($visible.GetValue($layer).Length -eq 0) 'closed offers clear all badges'
     Write-Output 'PASS stable label through partial reroll, confirmation and close'
 } finally { $layer.Dispose() }
+
+# Use synthetic window identities and an isolated cache. Do not query a game
+# process, capture pixels or load the real application profile.
+$sessionType=$assembly.GetType('Tide.SessionHero')
+$sessionCtor=$sessionType.GetConstructors($instance)[0]
+$readHero=$sessionType.GetMethod('Read',$instance)
+$beginGame=$layerType.GetMethod('BeginGame',$instance)
+$endGame=$layerType.GetMethod('EndGame',$instance)
+$hudConfirmed=$layerType.GetField('hudConfirmed',$instance)
+$folder=[string](Join-Path $root ('bin\tests\session-'+[Guid]::NewGuid().ToString('N')))
+$handle=[IntPtr]12345
+$messages=[Collections.Generic.List[string]]::new()
+$post=[Action[string,string,bool]]{param($status,$hero,$reset) if ($hero) { $messages.Add($hero) }}
+$heldMessages=[Collections.Generic.List[string]]::new()
+$onHeld={param($hero,$ids,$revision) $heldMessages.Add("$hero/$revision/"+($ids -join ',')) } -as $layerType.GetField('HeldConfirmed',$instance).FieldType
+$configure=$layerType.GetMethod('Configure',$instance)
+$savedHeld=$sessionType.GetProperty('Held',$instance)
+function Send-TideSession([string]$Champion,[int]$Revision,[int]$Game,[string[]]$Ids=@(),[bool]$Lock=$false) {
+    $settings=[Activator]::CreateInstance($assembly.GetType('Tide.OverlayOptions'),$true)
+    $settings.hero=$Champion
+    $settings.enabled=$settings.panel=$settings.cards=$true
+    $settings.manual=$Lock
+    $settings.held=$Ids
+    $settings.sessionRevision=$Revision
+    $settings.gameRevision=$Game
+    $configure.Invoke($layer,@($settings))
+    $layerType.GetField('timer',$instance).GetValue($layer).Stop()
+}
+$null=[IO.Directory]::CreateDirectory($folder)
+try {
+    $session=$sessionCtor.Invoke(@($folder,$handle,123,[long]456))
+    $layer=$layerType.GetConstructors($instance)[0].Invoke(@($stats,$post))
+    try {
+        $kind.SetValue($layer,2)
+        $beginGame.Invoke($layer,@($handle,[long]100,$session))
+        Assert-TideOverlay ($null -eq $shown.GetValue($layer) -and !$messages.Count) 'cold start ignores the browsed champion'
+        $sample.Invoke($layer,@('21'))
+        Assert-TideOverlay ($null -eq $readHero.Invoke($session,$null)) 'one sample cannot be persisted'
+        $sample.Invoke($layer,@('21'))
+        Send-TideSession '21' 2 1
+        Send-TideSession '21' 5 1 @('3078','3262','3081')
+        Send-TideSession '21' 6 1 @('3078','3262')
+    } finally { $layer.Dispose() }
+    Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '21') 'closing the assistant preserves the confirmed hero'
+    Assert-TideOverlay (($savedHeld.GetValue($session) -join ',') -eq '3078,3262') 'persist only the confirmed, non-removed picks in order'
+    foreach ($other in @(
+        $sessionCtor.Invoke(@($folder,[IntPtr]12346,123,[long]456)),
+        $sessionCtor.Invoke(@($folder,$handle,124,[long]456)),
+        $sessionCtor.Invoke(@($folder,$handle,123,[long]457)),
+        $sessionCtor.Invoke(@($folder,$handle,123,[long]0))
+    )) {
+        Assert-TideOverlay ($null -eq $readHero.Invoke($other,$null)) 'reject a different game or incomplete identity'
+        Assert-TideOverlay (!$savedHeld.GetValue($other).Length) 'a different game must not receive picks'
+    }
+    $messages.Clear()
+    $layer=$layerType.GetConstructors($instance)[0].Invoke(@($stats,$post))
+    try {
+        $kind.SetValue($layer,2)
+        $layerType.GetField('HeldConfirmed',$instance).SetValue($layer,$onHeld)
+        $restored=$sessionCtor.Invoke(@($folder,$handle,123,[long]456))
+        $beginGame.Invoke($layer,@($handle,[long]100,$restored))
+        Assert-TideOverlay ($shown.GetValue($layer) -eq '21' -and $messages.Count -eq 1 -and $messages[0] -eq '21') 'relaunch immediately syncs the confirmed champion'
+        Assert-TideOverlay (!$hudConfirmed.GetValue($layer)) 'keep verifying a restored portrait'
+        Send-TideSession '21' 0 0
+        Assert-TideOverlay (!$heldMessages.Count) 'do not transmit picks before the WebView acknowledges this game'
+        Send-TideSession '21' 1 1
+        Send-TideSession '21' 1 1
+        Assert-TideOverlay ($heldMessages.Count -eq 1 -and $heldMessages[0] -eq '21/1/3078,3262') 'restore once at the acknowledged revision'
+        Send-TideSession '21' 3 1 @('3078','3262')
+        Send-TideSession '21' 4 1 @('3262')
+        Send-TideSession '21' 3 1 @('3078','3262')
+        $record=$layerType.GetMethod('RecordHeld',$instance)
+        $record.Invoke($layer,@([string[]]@('3078','3081'),[long]1000))
+        Assert-TideOverlay ($heldMessages.Count -eq 1) 'manual removals before and after restart block automatic re-addition'
+        Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '21' -and ($savedHeld.GetValue($session) -join ',') -eq '3262') 'ignore late, stale WebView snapshots after manual removal'
+        Send-TideSession '21' 5 2
+        $record.Invoke($layer,@([string[]]@('3078','3262','3081'),[long]1100))
+        Assert-TideOverlay ($heldMessages.Count -eq 1 -and $readHero.Invoke($session,$null) -eq '21' -and !$savedHeld.GetValue($session).Length) 'reset removes picks and prevents a HUD re-add'
+        $sample.Invoke($layer,@('22'))
+        Assert-TideOverlay ($shown.GetValue($layer) -eq '21') 'do not replace a restored champion on one observation'
+        $sample.Invoke($layer,@('22'))
+        Assert-TideOverlay ($hudConfirmed.GetValue($layer) -and $readHero.Invoke($session,$null) -eq '22') 'confirmed HUD overrides the saved champion'
+        foreach ($manual in @($true,$false)) {
+            Send-TideSession '157' 6 2 @() $manual
+            if ($manual) { Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '157') 'explicit manual choice persists' }
+            else { Assert-TideOverlay ($null -eq $readHero.Invoke($session,$null)) 'unlocking removes a manual choice' }
+        }
+        $sample.Invoke($layer,@('21'))
+        $sample.Invoke($layer,@('21'))
+        $endGame.Invoke($layer,$null)
+        Assert-TideOverlay ($null -eq $readHero.Invoke($session,$null)) 'end of game clears the confirmed hero'
+    } finally { $layer.Dispose() }
+    Write-Output 'PASS same-game hero and picks, revision handshake, manual removals, reset, HUD correction, lock and cleanup'
+} finally {
+    [IO.File]::Delete((Join-Path $folder 'session-hero.txt'))
+    [IO.Directory]::Delete($folder)
+}

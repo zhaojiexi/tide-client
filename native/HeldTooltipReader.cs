@@ -37,6 +37,12 @@ namespace Tide
             return Math.Abs(point.X - anchor.X) <= tolerance && Math.Abs(point.Y - anchor.Y) <= tolerance;
         }
 
+        internal bool NeedsSampleSoon(Size size, Point cursor)
+        {
+            return HeldTooltipReader.InSlots(size,cursor) &&
+                (screen != size || !Near(cursor) || remaining > 0);
+        }
+
         internal bool Due(long now, Size size, Point cursor, bool eligible)
         {
             if (!eligible || HeldTooltipReader.Area(size, cursor).IsEmpty) { Reset(); return false; }
@@ -45,14 +51,14 @@ namespace Tide
                 Reset();
                 screen = size;
                 anchor = cursor;
-                next = now + 440;
+                next = now + (HeldTooltipReader.InSlots(size, cursor) ? 100 : 440);
                 remaining = 3;
                 return false;
             }
             if (remaining == 0 || now < next) return false;
             if (awaiting || now - sampled > 2000) previous = null;
             sampled = now;
-            next = now + 300;
+            next = now + (HeldTooltipReader.InSlots(size, cursor) ? 100 : 300);
             --remaining;
             awaiting = true;
             return true;
@@ -80,7 +86,7 @@ namespace Tide
 
     // Worker only. No capture, input simulation or persistent image cache.
     // A candidate may share a glyph with other augments. Require both a full,
-    // unique tooltip heading and that glyph directly under the user's pointer.
+    // unique heading and its glyph, in the popup itself or under the pointer.
     internal sealed class HeldTooltipReader
     {
         private readonly Dictionary<string,string> titles = new Dictionary<string,string>();
@@ -108,16 +114,28 @@ namespace Tide
             return key.ToString();
         }
 
+        internal static bool InSlots(Size gameSize, Point cursor)
+        {
+            int h = gameSize.Height;
+            int dx = gameSize.Width / 2 - cursor.X;
+            return h >= 600 && h <= 8640 && dx >= .15*h && dx <= .425*h &&
+                   cursor.Y >= .9*h && cursor.Y < h;
+        }
+
         internal static Rectangle Area(Size gameSize, Point cursor)
         {
             int h = gameSize.Height;
             if (h < 600 || h > 8640 || gameSize.Width < 720 || !HeldIconReader.Area(gameSize).Contains(cursor))
                 return Rectangle.Empty;
-            // The top never reaches the offer titles (about 41% of the screen).
             int unit = Math.Min(h, 2160);
-            return Rectangle.Intersect(new Rectangle(Point.Empty, gameSize),
-                Rectangle.FromLTRB(cursor.X - unit / 2, cursor.Y - unit / 3,
-                                   cursor.X + unit / 2, cursor.Y + unit / 14));
+            Rectangle crop = Rectangle.FromLTRB(cursor.X - unit / 2, cursor.Y - unit / 3,
+                                                cursor.X + unit / 2, cursor.Y + unit / 14);
+            if (InSlots(gameSize, cursor)) {
+                int cx = gameSize.Width / 2;
+                crop = Rectangle.Union(crop, Rectangle.FromLTRB(cx - unit * 37 / 100,
+                    h - unit * 56 / 100, cx + unit * 37 / 100, h - unit / 6));
+            }
+            return Rectangle.Intersect(new Rectangle(Point.Empty, gameSize), crop);
         }
 
         // The full heading plus the icon directly under the cursor are evidence
@@ -126,6 +144,7 @@ namespace Tide
         {
             Rectangle area = Area(gameSize, cursor);
             if (engine == null || icons == null || crop == null || area.IsEmpty || crop.Size != area.Size) return null;
+            bool slots = InSlots(gameSize, cursor);
             cursor.Offset(-area.X, -area.Y);
             int width = crop.Width, height = crop.Height;
             int[] pixels = new int[width * height];
@@ -136,12 +155,78 @@ namespace Tide
                     Marshal.Copy(IntPtr.Add(bits.Scan0, y * bits.Stride), pixels, y * width, width);
             }
             finally { crop.UnlockBits(bits); }
+            if (slots) {
+                string found = Centered(crop, pixels, area, gameSize);
+                if (found != null) return found;
+            }
             Rectangle header = Header(pixels, width, height, cursor, Math.Min(gameSize.Height, 2160));
             if (header.IsEmpty) return null;
-            string title = Recognize(pixels, width, header);
+            string title = Recognize(pixels, width, header, 2);
             string id;
-            if (String.IsNullOrEmpty(title) || !titles.TryGetValue(Key(title), out id) || id == null) return null;
+            if (!titles.TryGetValue(Key(title), out id))
+            {
+                // Heavy contrast can merge adjacent strokes. Retry this exact
+                // heading more softly, never look for a name in the body.
+                title = Recognize(pixels, width, header, 1);
+                if (!titles.TryGetValue(Key(title), out id)) return null;
+            }
+            if (id == null) return null;
             return icons.SupportsTitle(crop, gameSize, cursor, id) ? id : null;
+        }
+
+        // This layout is anchored to the HUD, not the cursor. Its bottom border
+        // sits well above the hovered slot, and a large glyph precedes the title.
+        private string Centered(Bitmap crop, int[] p, Rectangle area, Size screen)
+        {
+            int unit = Math.Min(screen.Height, 2160), w = crop.Width;
+            int center = screen.Width / 2 - area.Left, bottom = screen.Height - area.Top;
+            int pad = Math.Max(2, unit / 360);
+            for (int y = 0; y < bottom - unit / 4; ++y) {
+                if (center < 0 || center >= w || !Rim(p[y*w + center])) continue;
+                int left = center, right = center;
+                while (left > 0 && Rim(p[y*w + left-1])) --left;
+                while (right+1 < w && Rim(p[y*w + right+1])) ++right;
+                if (left == 0 || right == w-1 || right-left < unit*.53 ||
+                    right-left > unit*.72 || Math.Abs(left+right-2*center) > unit/40) continue;
+                int sides = 0, dark = 0, total = 0;
+                for (int row = y+pad; row < y+unit/17; ++row) {
+                    int at = row*w;
+                    if ((Rim(p[at+left]) || Rim(p[at+left+1])) &&
+                        (Rim(p[at+right]) || Rim(p[at+right-1]))) ++sides;
+                    for (int x = left+unit/12; x < right-pad; x+=5) {
+                        if (((p[at+x]>>8)&255) < 85) ++dark;
+                        ++total;
+                    }
+                }
+                if (sides < unit/40 || dark*10 < total*7) continue;
+                // The bottom can be partly covered by the HUD. Require a gold
+                // edge across the center in the narrow band above the skills.
+                bool edge = false;
+                for (int row=Math.Max(y+unit/14,bottom-unit/4); row<bottom-unit/6; ++row) {
+                    int n=0;
+                    for (int x=center-unit/8; x<center+unit/8; ++x)
+                        if (Rim(p[row*w+x])) ++n;
+                    if (n > unit/7) { edge=true; break; }
+                }
+                if (!edge) continue;
+                int x1=right,x2=left,first=y+unit/28,last=y;
+                for (int row=y+unit/180; row<y+unit/29; ++row)
+                    for (int x=left+unit*63/1000; x<right-pad*2; ++x) {
+                        if (((p[row*w+x]>>8)&255)<115) continue;
+                        x1=Math.Min(x1,x);x2=Math.Max(x2,x);
+                        first=Math.Min(first,row);last=Math.Max(last,row);
+                    }
+                if (x1-left>unit/10 || last-first<unit/100 || x2-x1<unit/50) return null;
+                var title = Rectangle.FromLTRB(x1-1,first-1,x2+2,last+2);
+                string id;
+                if (!titles.TryGetValue(Key(Recognize(p,w,title,2)),out id) &&
+                    !titles.TryGetValue(Key(Recognize(p,w,title,1)),out id)) return null;
+                if (id == null) return null;
+                int side=(int)Math.Round(unit*.062);
+                using (var tile=crop.Clone(new Rectangle(left+pad,y+pad,side,side),PixelFormat.Format32bppArgb))
+                    return icons.SupportsHeader(tile,unit,id) ? id : null;
+            }
+            return null;
         }
 
         private static bool Rim(int color)
@@ -218,7 +303,7 @@ namespace Tide
             return Rectangle.Empty;
         }
 
-        private string Recognize(int[] pixels, int stride, Rectangle r)
+        private string Recognize(int[] pixels, int stride, Rectangle r, int contrast)
         {
             int zoom = r.Height >= 32 ? 1 : r.Height >= 18 ? 2 : 4;
             int w = (r.Width*zoom+27)&~3, h = r.Height*zoom+24;
@@ -229,7 +314,7 @@ namespace Tide
                 for (int x=0; x<r.Width*zoom; ++x)
                 {
                     int value = (pixels[(r.Top+y/zoom)*stride+r.Left+x/zoom] >> 8) & 255;
-                    sheet[(y+12)*w+x+12]=(byte)Math.Min(255,Math.Max(0,(245-value)*2));
+                    sheet[(y+12)*w+x+12]=(byte)Math.Min(255,Math.Max(0,(245-value)*contrast));
                 }
             try
             {

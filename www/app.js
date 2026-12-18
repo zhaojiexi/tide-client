@@ -470,7 +470,7 @@ function showClientUpdate() {
   openModal('客户端更新',`<div class="detail scroll">
     <div class="app-version"><img src="mark.svg" width="36" alt=""><b>潮汐海斗</b>
       <small>v${escapeText(settings.version)}</small>${icon('arrow',16)}<strong>v${escapeText(client.latest)}</strong></div>
-    <p id="restart-note">更新后客户端会重启，本局已拿符文和候选记录将清空。请先截图保存当前对局，或等本局结束再更新。</p>
+    <p id="restart-note">更新后客户端会重启。仍在同一局时会尝试恢复已确认的英雄和已拿符文，候选记录会清空。建议等本局结束再更新。</p>
     <p id="install-status" role="status"></p>
     <div class="modal-actions">
       <button class="link" ${action('client-releases')}>查看发布页${icon('right',14)}</button>
@@ -543,6 +543,10 @@ function receiveHeld(info) {
   const added=[...new Set(ids.map(String))].filter(id=>Object.hasOwn(data.augments,id) && !state.held.includes(id)).slice(0,6-state.held.length);
   if (!added.length) return;
   for (const id of added) hold(id,false);
+  // A late confirmation may precede an already known pick. Only accept a
+  // complete ordering of the current IDs, never drop a manual entry.
+  const ordered = [...new Set(ids.map(String))];
+  if (ordered.length===state.held.length && ordered.every(id=>state.held.includes(id))) state.held=ordered;
   render(true);
   if (modal.open && modal.matches('.picker')) {
     const list=modal.querySelector('.picker-list');
@@ -561,7 +565,7 @@ function showOverlay() {
     <div class="overlay-controls">
       <label class="overlay-toggle"><strong>实战识别</strong><small>下次启动沿用此设置</small>
         <input type="checkbox" role="switch" aria-label="实战识别" data-overlay="enabled" ${overlay.enabled?'checked':''} ${bridge?'':'disabled'}></label>
-      <p>悬停右上角入口，点「重新识别」可识别英雄或刷新三选一。已拿符文漏记时，可悬停游戏内符文图标核对名称。仅处理前台 LOL 窗口的局部画面，不保存截图，不自动选牌。</p>
+      <p>点「重新识别」可重读英雄或候选卡，漏记时可悬停底部符文图标核对。自动识别只处理前台游戏的局部画面，不保存截图。托盘右键可单独开启 F7 截图，按下后保存到「图片 → 潮汐海斗」并复制。</p>
       <div class="overlay-options">${options.map(([key,label])=>
         `<label class="checkline"><input type="checkbox" data-overlay="${key}" ${overlay[key]?'checked':''}>${label}</label>`).join('')}</div>
     </div>

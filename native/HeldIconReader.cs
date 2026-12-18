@@ -442,6 +442,22 @@ namespace Tide
             return glyph.Contains(cursor);
         }
 
+        // The centered in-game popup repeats the selected slot's glyph next
+        // to its full title. It is larger than the icon underneath the pointer.
+        internal bool SupportsHeader(Bitmap tile, int unit, string id)
+        {
+            Icon icon;
+            if (tile == null || id == null || !icons.TryGetValue(id, out icon) || !icon.BrightStrokes)
+                return false;
+            int scale = (unit + 1199) / 1200;
+            int w = tile.Width / scale, h = tile.Height / scale;
+            int budget = 2000;
+            Hit hit = Find(icon, Gray(tile, scale, w, h), w, h, unit * 135 / (100 * scale), ref budget);
+            if (hit == null || hit.Multiple || hit.Score < .88 || hit.Size < unit * .042 / scale) return false;
+            return Math.Abs(hit.Origin % w + hit.Size / 2 - w / 2) <= w / 8 &&
+                   Math.Abs(hit.Origin / w + hit.Size / 2 - h / 2) <= h / 8;
+        }
+
         // Delayed verification has no before-image. Require an unambiguous
         // glyph across the full atlas as well as a single match in this offer.
         internal string MatchPending(Bitmap crop, Size gameSize, string[] candidates, string[] held)

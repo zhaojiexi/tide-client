@@ -87,6 +87,123 @@ class OfferIcons
         Console.WriteLine("PASS {0}p shifted titles and category tags",size.Height);
     }
 
+    static void FailedOfferRetry(string root)
+    {
+        var size=new Size(1920,1080);
+        var cards=new[]{"3071","1151","3263"};
+        var rect=CardReader.Band(size);
+        using(var band=Titles(size,cards))
+        using(var strip=Icons(size,new[]{"","",""})){
+            // The six bright sides also pass through the four-card sample
+            // columns. A border is not a fourth title.
+            using(var g=Graphics.FromImage(band))
+                foreach(var point in CardReader.Anchors(size,3))
+                    foreach(int dx in new[]{-154,154})
+                        g.FillRectangle(Brushes.Ivory,point.X-rect.X+dx-4,0,8,band.Height);
+            int batches=0,singles=0;
+            var probe=new CardReader(names,(sheet,count,timeout)=>{
+                if(count==1)return new[]{names[cards[singles++%3]]};
+                Check(count==3,"Card edges were mistaken for four titles");
+                batches++;
+                return new[]{names["3071"],"面包和奶醯","超坚走风采"};
+            });
+            foreach(bool manual in new[]{false,true}){
+                probe.ForgetOffer();
+                Func<string[]> read=()=>probe.VerifyIcons(strip,size,probe.Read(band,size,true,null,manual),root);
+                Check(read().Count(id=>!String.IsNullOrEmpty(id))<2,"Unconfirmed guesses leaked");
+                Check(read().SequenceEqual(cards),"Failed result prevented an independent retry");
+                Check(read().SequenceEqual(cards),"Recovered names did not remain stable");
+            }
+            Check(batches==2 && singles==6,"Expected just one batch and one isolated pass per offer");
+            int calls=0;
+            var blank=new CardReader(names,(sheet,count,timeout)=>{
+                calls++;
+                return new string[count];
+            });
+            for(int i=0;i<10;i++)Check(blank.Read(band,size).Length==0,"Empty OCR created a card");
+            Check(calls==4,"Repeated OCR on an unchanged failed offer");
+            var duplicate=new CardReader(names,(sheet,count,timeout)=>count==1?
+                new[]{names[cards[0]]}:new string[count]);
+            Check(duplicate.Read(band,size).Length==0 && duplicate.Read(band,size).Length==0,
+                "Duplicate isolated names cannot establish an offer");
+            var missingMark=new CardReader(names,(sheet,count,timeout)=>new[]{names["1322"],names["3131"],names["1077"]});
+            Check(missingMark.Read(band,size)[0]=="","A possibly dropped exclamation needs icon confirmation");
+            using(var g=Graphics.FromImage(band))g.Clear(Color.Black);
+            int blankCalls=0;
+            var dark=new CardReader(names,(sheet,count,timeout)=>{blankCalls++;return new string[count];});
+            Check(dark.Read(band,size,true,null,true).Length==0 && blankCalls==0,"OCR on a blank rescan");
+        }
+        Console.WriteLine("PASS 1080p bright frames, cold start, automatic/manual retry and failure bounds");
+    }
+    static void FourAfterFocus(string root,Size size)
+    {
+        var cards=new[]{"3081","3018","3132","1058"};
+        int batches=0,singles=0;
+        bool first=false;
+        var probe=new CardReader(names,(sheet,count,timeout)=>{
+            if(count==1){
+                if(first)return new[]{""};
+                return new[]{names[cards[singles++%4]]};
+            }
+            Check(count==4 && first,"Unexpected batch after a four-card miss");
+            batches++;
+            // Swapped middle titles fail icon verification. The fourth line
+            // is missing, leaving only the first slot on the initial frame.
+            return new[]{names[cards[0]],names[cards[2]],names[cards[1]],null};
+        });
+        using(var band=Titles(size,cards))
+        using(var strip=Icons(size,cards)){
+            Func<string[]> read=()=>probe.VerifyIcons(strip,size,probe.Read(band,size),root);
+            for(int pass=1;pass<=2;pass++){
+                if(pass==2)probe.ForgetOffer(); // Returning to the same offer after focus loss.
+                first=true;
+                Check(read().SequenceEqual(new[]{cards[0],"","",""}),"Expected one surviving four-card slot");
+                first=false;
+                Check(read().SequenceEqual(cards),"Unchanged four-card offer did not recover all slots");
+                Check(read().SequenceEqual(cards),"Recovered four-card offer was unstable");
+                Check(batches==pass && singles==4*pass,"Four-card retry did not run exactly once per focus");
+            }
+        }
+        Console.WriteLine("PASS {0}p isolated four-card retry and focus return",size.Height);
+    }
+    static void FourAfterReroll(string root,Size size)
+    {
+        var start=new[]{"3018","3071","1151","3263"};
+        var cards=new[]{"3018","3132","3081","1058"};
+        var alone=new[]{"3018","","",""};
+        using(var initial=Titles(size,start))
+        using(var oldStrip=Icons(size,start))
+        using(var band=Titles(size,cards))
+        using(var strip=Icons(size,cards)){
+            foreach(var mode in new[]{"recover","blank","timeout","duplicate"}){
+                int batches=0,singles=0;
+                bool retry=false;
+                var probe=new CardReader(names,(sheet,count,timeout)=>{
+                    if(count==4){
+                        if(++batches==1)return start.Select(id=>names[id]).ToArray();
+                        return new string[4]; // All OCR lines dropped during the reroll.
+                    }
+                    if(!retry)return new[]{""};
+                    Check(count==1 && ++singles<=3,"Retried the stable slot or repeated a failed pass");
+                    if(mode=="timeout")throw new TimeoutException();
+                    if(mode=="blank")return new[]{""};
+                    return new[]{names[cards[mode=="duplicate"?1:singles]]};
+                });
+                var confirmed=probe.VerifyIcons(oldStrip,size,probe.Read(initial,size),root);
+                Check(confirmed.SequenceEqual(start),"Missing original four-card offer");
+                Func<string[]> read=()=>probe.VerifyIcons(strip,size,probe.Read(band,size,true,confirmed),root);
+                confirmed=read();
+                Check(confirmed.SequenceEqual(alone),"Reroll lost the lone unchanged badge");
+                retry=true;
+                var expected=mode=="recover"?cards:alone;
+                for(int i=0;i<6;i++)
+                    Check(read().SequenceEqual(expected),"Unexpected four-card retry after reroll: "+mode);
+                Check(batches==2 && singles==(mode=="timeout"?1:mode=="duplicate"?2:3),
+                      "Expected one isolated pass on the changed slots: "+mode);
+            }
+        }
+        Console.WriteLine("PASS {0}p four-card reroll with one confirmed badge, bounded success and failure",size.Height);
+    }
     static void SmallTitleRetry(string root)
     {
         var size=new Size(1280,720);
@@ -303,10 +420,13 @@ class OfferIcons
         // 大腕 and 王冠之重 have distinctive outlines. 命运之武器 shares
         // its central symbol with multiple cards in the bundled atlas.
         string[] ids={"3018","3132","3081"};
+        FailedOfferRetry(root);
         SmallTitleRetry(root);
         foreach(int height in new[]{720,1080,1440}){
             var size=new Size(height*16/9,height);
             TaggedTitles(root,size);
+            FourAfterFocus(root,size);
+            FourAfterReroll(root,size);
             RerollChecks(root,size);
             var sw=Stopwatch.StartNew();
             using(var strip=Icons(size,ids)){

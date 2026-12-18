@@ -15,7 +15,7 @@ namespace Tide
     {
         [StructLayout(LayoutKind.Sequential)]
         private struct NativeRect { internal int Left, Top, Right, Bottom; }
-        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd,StringBuilder text,int length);
         [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hwnd,out NativeRect rect);
         [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hwnd,ref Point point);
@@ -53,6 +53,10 @@ namespace Tide
         private OverlayOptions opt=new OverlayOptions();
         private bool disposed, scanning, expanded, manual, inLobby, hudConfirmed, lastSession;
         private IntPtr foreground, game;
+        private SessionHero sessionHero;
+        private string[] restoringHeld;
+        private int restoreGame, restoreRevision;
+        private bool restoreSent;
         private string current, lastStatus, candidateHero;
         private int epoch, misses, confirmed;
         private string[] visible=new string[0], prior=new string[0];
@@ -88,12 +92,28 @@ namespace Tide
             art.Dispose();art=nextArt;data=value;queuedData=null;
             names=data.Augments.Keys.ToDictionary(id=>id,id=>data.Aug(id));
             reader=null;tooltipReader=null;nextScan=nextHud=0;
-            if(data.Hero(current)==null){current=null;hudConfirmed=false;}
+            if(current!=null && data.Hero(current)==null){
+                current=null;hudConfirmed=false;
+                restoringHeld=null;
+                if(sessionHero!=null)sessionHero.Save(null);
+            }
         }
         internal void Configure(OverlayOptions value)
         {
+            if(game!=IntPtr.Zero && (value.gameRevision<opt.gameRevision || value.sessionRevision<opt.sessionRevision ||
+               (restoringHeld!=null && value.gameRevision<restoreGame)))return;
             if(opt.gameRevision!=value.gameRevision){
+                // A manual reset must also suppress picks still visible on the HUD.
+                // The first WebView acknowledgement instead inherits same-game removals.
+                string[] blocked=null;
+                if(game!=IntPtr.Zero){
+                    blocked=restoringHeld!=null && value.gameRevision==restoreGame
+                        ? sessionHero.Removed
+                        : data.Augments.Keys.Where(recovery.Blocked).Concat(opt.held??new string[0])
+                            .Concat(restoringHeld??new string[0]).ToArray();
+                }
                 recovery.Reset();epoch++;
+                if(blocked!=null)recovery.Sync(blocked,value.held);
                 // The web UI acknowledges lobby entry by resetting the match.
                 // Do not lose the first player sample or a pending user retry.
                 if(kind!=1)ClearLabels();
@@ -116,11 +136,13 @@ namespace Tide
             bool pin=value.manual && data.Hero(value.hero)!=null;
             if(pin!=manual || (pin && current!=value.hero)){
                 epoch++; manual=pin; current=pin?value.hero:null;
+                if(!pin && sessionHero!=null)sessionHero.Save(null);
                 ClearHeldCheck();
                 CancelRefresh();
                 candidateHero=null; confirmed=0; hudConfirmed=false; nextHud=nextScan=0;
                 Status(pin?"本局已锁定 "+data.Hero(current)["name"]:"等待自动识别英雄");
             }
+            SyncSession();
             lastRendered=null;
             if (value.enabled && (value.panel || value.bench || value.cards)) {
                 if (!timer.Enabled || timer.Interval==1000) { timer.Interval=140;timer.Start(); Status("等待英雄联盟窗口进入前台"); }
@@ -229,7 +251,7 @@ namespace Tide
         {
             epoch++;
             ClearHeldCheck();
-            recovery.Cancel();
+            recovery.Suspend(opt.held);
             recovery.Trigger(clock.ElapsedMilliseconds,true);
             prior=visible=new string[0]; misses=0;
             expanded=false; exitAt=0; lastRendered=null;
@@ -251,7 +273,7 @@ namespace Tide
             if(index==labels.Count)labels.Add(new PassiveLabel());
             labels[index].Present(tile,new Point(bounds.Left+local.X,bounds.Top+local.Y));
         }
-        private static int Target(IntPtr window,out Rectangle area)
+        internal static int Target(IntPtr window,out Rectangle area)
         {
             area=Rectangle.Empty;
             if(window==IntPtr.Zero || IsIconic(window))return 0;
@@ -294,37 +316,109 @@ namespace Tide
             int mode=Target(handle,out area);
             if(mode==1 && game!=IntPtr.Zero)mode=0;
             if (mode==0) {
-                if(foreground!=IntPtr.Zero){epoch++;foreground=IntPtr.Zero;ClearLabels();HideAll();}
+                if(foreground!=IntPtr.Zero){
+                    if(kind==2)recovery.Suspend(opt.held);
+                    epoch++;foreground=IntPtr.Zero;ClearLabels();HideAll();
+                }
                 timer.Interval=480;
                 return;
             }
             timer.Interval=mode==2?125:240;
             if(mode!=kind || foreground!=handle || bounds!=area){
+                if(kind==2 && game==handle)recovery.Suspend(opt.held);
                 epoch++;HideAll();ClearLabels();nextScan=0;nextHud=0;
                 foreground=handle;bounds=area;kind=mode;
+                if(mode==2 && game==handle)recovery.Trigger(now,true);
                 if(game!=IntPtr.Zero && mode==2 && game!=handle)EndGame();
-                if(mode==2 && game==IntPtr.Zero){
-                    game=handle;hudConfirmed=false;
-                    if(!manual && (!inLobby || now-lastLobby>300000)) current=null;
-                    inLobby=false;
-                    Status(current==null?"正在识别本局英雄":("已进入游戏 · "+data.Hero(current)["name"]));
-                }
+                if(mode==2 && game==IntPtr.Zero)BeginGame(handle,now,SessionFor(handle));
             }
             Hover(now);
             if(feedbackUntil>0 && now>=feedbackUntil)CancelRefresh();
             PaintLabels();
-            if(scanning || now<nextScan)return;
+            if(scanning)return;
+            // The ordinary 480 ms cadence can miss an entire slot hover. Only
+            // accelerate the bounded title checks, not a parked mouse or OCR.
+            if(now<nextScan){
+                if(mode!=2 || !opt.cards || !data.IconsCurrent || current==null || current!=opt.hero ||
+                   restoringHeld!=null || refreshRemaining!=0 || heroRemaining!=0 || expanded ||
+                   misses<2 || recovery.OfferOpen || (opt.held!=null && opt.held.Length>=6))return;
+                var pointer=Cursor.Position;
+                pointer.Offset(-area.Left,-area.Top);
+                if(!tooltipGate.NeedsSampleSoon(area.Size,pointer))return;
+            }
             // The player may have traded champions in the final seconds of draft.
             bool retry=heroRemaining>0;
             bool hud=mode==2 && !manual && !hudConfirmed && (retry || now>=nextHud);
             if(mode==2 && !opt.cards && !hud)return;
-            if(hud)nextHud=now+3500;
+            if(hud)nextHud=now+(current==null?900:3500);
             nextScan=now+(retry?300:mode==1?(seated==null?1250:480):(refreshRemaining>0?180:visible.Length>0?240:480));
             Scan(handle,area,mode,hud,epoch,opt.cards && !retry);
         }
         [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr h);
+        private static SessionHero SessionFor(IntPtr window)
+        {
+            try {
+                int pid;
+                if(GetWindowThreadProcessId(window,out pid)==0)return null;
+                using(var process=Process.GetProcessById(pid))
+                    return new SessionHero(Program.AppHome,window,pid,process.StartTime.ToUniversalTime().Ticks);
+            } catch(Exception ex) {
+                // A restricted or exiting process must not disable HUD detection.
+                Program.SmokeLog("Game identity: "+ex.GetType().Name);
+                return null;
+            }
+        }
+        private void BeginGame(IntPtr handle,long now,SessionHero session)
+        {
+            game=handle;sessionHero=session;hudConfirmed=false;
+            bool cold=!manual && (!inLobby || now-lastLobby>300000);
+            if(cold)current=null;
+            inLobby=false;
+            if(sessionHero!=null){
+                if(current!=null)SaveSession();
+                else {
+                    string restored=sessionHero.Read();
+                    if(data.Hero(restored)!=null){
+                        current=restored;
+                        restoringHeld=sessionHero.Held.Where(data.Augments.ContainsKey).ToArray();
+                        restoreGame=opt.gameRevision+1;
+                        restoreRevision=opt.sessionRevision+1;
+                        restoreSent=false;
+                    }
+                }
+            }
+            // A cold start clears unrelated browsing data. Even when the hero
+            // already matches, resetSession increments both revisions exactly once.
+            Status(current==null?"正在识别本局英雄":("已进入游戏 · "+data.Hero(current)["name"]),current,cold || restoringHeld!=null);
+        }
+        private void SaveSession()
+        {
+            if(sessionHero==null || current==null || restoringHeld!=null)return;
+            var ids=(opt.held??new string[0]).Where(data.Augments.ContainsKey).Distinct().Take(6).ToArray();
+            sessionHero.Save(current,ids,data.Augments.Keys.Where(recovery.Blocked).ToArray());
+        }
+        private void SyncSession()
+        {
+            if(sessionHero==null)return;
+            if(restoringHeld!=null){
+                // Send once, after the hero/reset echo. A newer revision is the
+                // authoritative WebView result (including manual edits or reset).
+                if(!manual && opt.gameRevision==restoreGame && opt.sessionRevision==restoreRevision &&
+                   (opt.held==null || opt.held.Length==0) && restoringHeld.Length!=0){
+                    if(!restoreSent && current==opt.hero && opt.enabled && opt.cards && HeldConfirmed!=null){
+                        restoreSent=true;
+                        HeldConfirmed(current,restoringHeld,opt.sessionRevision);
+                    }
+                    return;
+                }
+                restoringHeld=null;
+            }
+            if(current==opt.hero)SaveSession();
+        }
         private void EndGame()
         {
+            restoringHeld=null;
+            if(sessionHero!=null){sessionHero.Save(null);sessionHero=null;}
             recovery.Reset();
             epoch++;opt.held=new string[0];opt.candidates=new string[0];opt.stage=0;opt.manual=false;
             game=IntPtr.Zero;manual=false;current=null;inLobby=false;hudConfirmed=false;
@@ -346,7 +440,7 @@ namespace Tide
             else if(now>exitAt)expanded=false;
         }
         // Copy only explicitly selected visible rectangles. Drop partial captures if focus changes.
-        private static Bitmap Crop(IntPtr window,Rectangle area,Rectangle local)
+        internal static Bitmap Crop(IntPtr window,Rectangle area,Rectangle local)
         {
             if(GetForegroundWindow()!=window || !new Rectangle(Point.Empty,area.Size).Contains(local))
                 throw new OperationCanceledException();
@@ -377,11 +471,12 @@ namespace Tide
         {
             scanning=true;
             bool refresh=refreshRemaining>0, firstRefresh=refreshRemaining==CardAttempts;
+            bool alternateLayout=refresh && refreshRemaining<=CardAttempts/2;
             bool requested=heroRemaining>0, forget=heroRemaining==HeroAttempts;
             bool checkPlayer=requested || (!manual && inLobby && clock.ElapsedMilliseconds-lastLobby<5000);
             bool readTeam=opt.bench;
             string[] held=opt.held??new string[0];
-            bool verify=mode==2 && cards && data.IconsCurrent && current!=null && held.Length<6;
+            bool verify=mode==2 && cards && data.IconsCurrent && current!=null && restoringHeld==null && held.Length<6;
             string[] toCheck=verify && !refresh?heldTracker.Due(clock.ElapsedMilliseconds):new string[0];
             var pending=verify && !heldTracker.Pending ? recovery.Due(clock.ElapsedMilliseconds) : new string[0][];
             int generation=recovery.Generation;
@@ -396,22 +491,34 @@ namespace Tide
             string[] confirmedSlots=visible;
             try {
                 LobbyResult found=null;
-                string hudHero=null;
                 string match=null;
                 string tipMatch=null;
                 string[] offer=new string[0];
+                if(hud){
+                    string hudHero=await Task.Run(()=>{
+                        if(lobby==null)lobby=new LobbyReader(Program.SiteDirectory);
+                        using(var crop=Crop(window,area,LobbyReader.HudArea(area.Size)))return lobby.ReadHud(crop,area.Size);
+                    });
+                    if(disposed || token!=epoch || !opt.enabled || manual || GetForegroundWindow()!=window)return;
+                    // Commit the portrait before card OCR can stall or fail. A new
+                    // hero invalidates the held-card snapshot captured for this job.
+                    string previous=current;
+                    bool first=candidateHero==null;
+                    AcceptHeroSample(hudHero);
+                    if(current!=previous){nextScan=0;PaintLabels();return;}
+                    if(candidateHero!=null && !hudConfirmed){
+                        nextHud=clock.ElapsedMilliseconds+240;
+                        if(first && current==null){nextScan=nextHud;return;}
+                    }
+                }
                 await Task.Run(()=>{
                     if(mode==1){found=ReadLobby(window,area,checkPlayer,forget,readTeam);return;}
-                    if(hud){
-                        if(lobby==null)lobby=new LobbyReader(Program.SiteDirectory);
-                        using(var crop=Crop(window,area,LobbyReader.HudArea(area.Size))) hudHero=lobby.ReadHud(crop,area.Size);
-                    }
                     if(cards){
                         if(reader==null)reader=new CardReader(names);
                         if(firstRefresh || readerEpoch!=token)reader.ForgetOffer();
                         readerEpoch=token;
                         using(var band=Crop(window,area,CardReader.Band(area.Size)))
-                            offer=reader.Read(band,area.Size,data.IconsCurrent,confirmedSlots);
+                            offer=reader.Read(band,area.Size,data.IconsCurrent,confirmedSlots,refresh,alternateLayout);
                         if(data.IconsCurrent && reader.NeedsIconCheck){
                             try{
                                 using(var icons=Crop(window,area,CardReader.IconBand(area.Size)))
@@ -482,7 +589,6 @@ namespace Tide
                         Status(counts+(hero!=null?" · "+data.Hero(hero)["name"]:" · 等待确认英雄"));
                     }
                 } else {
-                    if(hud && !manual){ AcceptHeroSample(hudHero);if(candidateHero!=null)nextHud=clock.ElapsedMilliseconds+300; }
                     if(cards && opt.cards){
                         string[] oldSlots=visible;
                         AcceptOffer(offer);
@@ -497,6 +603,7 @@ namespace Tide
                             if(toCheck.Length>0 && offer.Length==0){
                                 string picked=heldTracker.Verify(match,now);
                                 if(picked!=null)RecordHeld(new[]{picked},now);
+                                else if(!heldTracker.Pending)recovery.Trigger(now,true);
                             }
                             if(pending.Length>0 && generation==recovery.Generation)
                                 RecordHeld(recovery.Verify(pending,recovered,now),now);
@@ -525,15 +632,17 @@ namespace Tide
         private void RecordHeld(string[] found,long now)
         {
             var ids=opt.held??new string[0];
-            if(found.Length==0 || ids.Length>=6 || current==null)return;
+            if(found.Length==0 || ids.Length>=6 || current==null || restoringHeld!=null)return;
             var added=found.Distinct().Where(id=>data.Augments.ContainsKey(id) &&
                 !ids.Contains(id) && !recovery.Blocked(id)).Take(6-ids.Length).ToArray();
             if(added.Length==0)return;
             tooltipGate.Reset();
-            opt.held=ids.Concat(added).ToArray();
+            opt.held=recovery.Merge(ids,added);
             recovery.Sync(ids,opt.held);
+            // Recheck unresolved earlier rounds after the HUD settles.
+            if(opt.held.Length<6)recovery.Trigger(now,true);
             lastRendered=null;feedback=added.Length==1?"已拿 · "+data.Aug(added[0]):"已补记 "+added.Length+" 张";feedbackUntil=now+2300;
-            if(HeldConfirmed!=null)HeldConfirmed(current,added,opt.sessionRevision);
+            if(HeldConfirmed!=null)HeldConfirmed(current,opt.held,opt.sessionRevision);
         }
         private bool ConfirmHero(string hero)
         {
@@ -545,6 +654,7 @@ namespace Tide
             else lastLobbyHero=clock.ElapsedMilliseconds;
             if(current==hero)return true;
             ClearHeldCheck();current=hero;lastRendered=null;
+            if(kind==2)SaveSession();
             Status("已识别 "+data.Hero(hero)["name"],hero);
             return true;
         }

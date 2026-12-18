@@ -24,7 +24,7 @@ namespace Tide
         private readonly Func<byte[],int,int,string[]> readText;
         private ulong[] fingerprints;
         private Size lastSize;
-        private bool lastDetected, canCheckIcons;
+        private bool lastDetected, canCheckIcons, retried;
         private string[] previous;
         // Approximate text and second-pass text both require a unique icon.
         private int tentativeSlots;
@@ -64,6 +64,33 @@ namespace Tide
                 row[i] = new Point((int)Math.Round(client.Width * .5 + (i - (count - 1) * .5) * client.Height * .342),
                                    (int)(client.Height * .30));
             return row;
+        }
+
+        // The long bright sides distinguish three cards from four even when
+        // short names, tags or animations confuse the title margins.
+        private static bool HasEdge(BitmapData data,int cx,int direction,int h)
+        {
+            int step=Math.Max(1,h/650);
+            for(int dx=(int)(h*.128);dx<=h*.154;dx+=step){
+                int x=cx+direction*dx;
+                if(x<0 || x>=data.Width)continue;
+                int bright=0;
+                for(int i=1;i<=9;i++)
+                    if(Marshal.ReadByte(data.Scan0,(data.Height*i/10)*data.Stride+x*4+1)>155)bright++;
+                if(bright>=8)return true;
+            }
+            return false;
+        }
+
+        private static bool Framed(BitmapData data, Size client,int count)
+        {
+            int left=Band(client).Left, missing=0;
+            foreach(var anchor in Anchors(client,count)){
+                int x=anchor.X-left;
+                if(HasEdge(data,x,-1,client.Height) && HasEdge(data,x,1,client.Height))continue;
+                if(++missing>1)return false;
+            }
+            return true;
         }
 
         // Find a common line of title-sized strokes. Category tags beneath a
@@ -235,7 +262,7 @@ namespace Tide
         internal void ForgetOffer()
         {
             previous=checkedTitles=checkedSlots=null;
-            fingerprints=null; NeedsIconCheck=false;
+            fingerprints=null; NeedsIconCheck=false; retried=false;
         }
 
         internal static Rectangle IconBand(Size client)
@@ -276,7 +303,8 @@ namespace Tide
             return (string[])checkedSlots.Clone();
         }
 
-        internal string[] Read(Bitmap band, Size client, bool iconsCurrent=true, string[] confirmed=null)
+        internal string[] Read(Bitmap band, Size client, bool iconsCurrent=true, string[] confirmed=null,
+                               bool rescan=false, bool alternateLayout=false)
         {
             NeedsIconCheck=false;
             if (readText == null) return None;
@@ -288,7 +316,7 @@ namespace Tide
                 return None;
             }
             byte[] sheet;
-            bool detected;
+            bool detected, isolated=false, alternateZoom=false;
             int count;
             ulong[] marks;
             string[] kept;
@@ -299,11 +327,34 @@ namespace Tide
                 int three = Score(data, client, 3, cy3), four = Score(data, client, 4, cy4);
                 detected = three >= 2 || four >= 3;
                 count = four >= 3 && four > three ? 4 : 3;
+                bool frame3=Framed(data,client,3), frame4=Framed(data,client,4);
+                if(frame3!=frame4){
+                    count=frame3?3:4;
+                    detected=true;
+                }
+                // When the borders are inconclusive, give the other layout
+                // two frames on a manual retry. Require two exact names.
+                if(rescan && frame3==frame4 && (!detected || alternateLayout)){
+                    if(!detected)count=four>three?4:3;
+                    if(alternateLayout)count=7-count;
+                    if(confirmed!=null && (confirmed.Length==3 || confirmed.Length==4))count=confirmed.Length;
+                    detected=isolated=true;
+                }
                 if(!detected) count = confirmed==null ? 0 : confirmed.Length;
                 marks = count==3 || count==4 ? Signatures(data,client,count) : null;
                 // The margins can finish animating after the ink is stable.
                 if (marks!=null && previous!=null && lastSize==client && lastDetected==detected &&
-                    fingerprints.SequenceEqual(marks))return ReuseIcons(client);
+                    fingerprints.SequenceEqual(marks)){
+                    var cached=ReuseIcons(client);
+                    // A lone badge can survive a reroll. It must not prevent
+                    // the other slots from getting their one automatic retry.
+                    if(!detected || cached.Count(id=>!String.IsNullOrEmpty(id))>=2 || (!rescan && retried))
+                        return cached;
+                    isolated=true;
+                    alternateZoom=retried;
+                    NeedsIconCheck=false;
+                    checkedTitles=checkedSlots=null;
+                }
                 kept = marks==null ? null : Unchanged(marks,client,confirmed);
                 // While the other cards animate, a single unchanged title may
                 // remain. It can sustain its own badge, never start a new offer.
@@ -320,7 +371,9 @@ namespace Tide
             try
             {
                 tentativeSlots=0;
-                string[] found = sheet==null ? kept : Recognize(sheet, count, kept, client.Height);
+                retried=isolated;
+                string[] found = sheet==null ? kept : isolated ? ReadSeparately(sheet,count,alternateZoom?1.25:1.5,kept) :
+                    Recognize(sheet, count, kept, client.Height);
                 int matched = 0;
                 foreach (string id in found) if (!String.IsNullOrEmpty(id)) ++matched;
                 bool valid = matched >= 2 || (matched==1 && kept!=null && found.SequenceEqual(kept));
@@ -337,6 +390,35 @@ namespace Tide
                 Status = "Windows 中文文字识别暂时不可用";
                 return None;
             }
+        }
+
+        // Re-read each card on its own so one bad line cannot change how
+        // Windows segments its neighbors. Never promote a fuzzy or repeated
+        // name from this fallback. Icon conflicts are still checked afterwards.
+        private string[] ReadSeparately(byte[] sheet,int count,double zoom,string[] kept)
+        {
+            // Unchanged slots have already passed the title fingerprint and
+            // overlay checks. Preserve them even if the new OCR times out.
+            var ids=kept==null ? new string[count] : (string[])kept.Clone();
+            var seen=new HashSet<string>();
+            var elapsed=Stopwatch.StartNew();
+            for(int slot=0;slot<count;slot++){
+                if(!String.IsNullOrEmpty(ids[slot]))continue;
+                var tile=ZoomTitle(sheet,slot,zoom);
+                if(tile==null)continue;
+                int remaining=450-(int)elapsed.ElapsedMilliseconds;
+                if(remaining<=0)break;
+                try{
+                    string id;
+                    string key=Clean(readText(tile,1,remaining)[0]);
+                    if(!titles.TryGetValue(key,out id) || id.Length==0)continue;
+                    if(kept!=null && Array.IndexOf(kept,id)>=0)continue;
+                    if(!seen.Add(id)){tentativeSlots=0;return kept??None;}
+                    if(titles.ContainsKey(key+"!"))tentativeSlots |= 1<<slot;
+                    ids[slot]=id;
+                }catch(TimeoutException){break;}
+            }
+            return ids; // Read requires two IDs or the unchanged badges alone.
         }
 
         private string[] ReadText(byte[] sheet, int count, int timeoutMs)
@@ -369,11 +451,19 @@ namespace Tide
             string[] read=readText(sheet,count,5000);
             var ids = new string[count];
             var seen = new HashSet<string>();
-            int exact = 0;
+            int exact = 0, longTitles = 0;
             for (int i = 0; i < count; ++i)
             {
                 string key = Clean(read[i]);
-                if (titles.TryGetValue(key, out ids[i])) { if (ids[i].Length > 0) ++exact; }
+                if(key.Length>=7)longTitles |= 1<<i;
+                if (titles.TryGetValue(key, out ids[i])) {
+                    // Windows OCR may omit a trailing exclamation mark. When
+                    // both spellings exist, require the matching distinct icon.
+                    if(ids[i].Length>0){
+                        if(titles.ContainsKey(key+"!"))tentativeSlots |= 1<<i;
+                        else ++exact;
+                    }
+                }
                 else {
                     ids[i] = Approximate(key);
                     // A tentative reading cannot displace a confirmed title.
@@ -390,8 +480,8 @@ namespace Tide
                     ++exact;
                 }
             if(exact==0)return None;
-            bool retrySmall=height<=900 && exact>=2 && tentativeSlots!=0;
-            if(canCheckIcons && (seen.Count<count || retrySmall))RetryMissing(sheet,ids,seen,retrySmall);
+            int refine=exact>=2 ? tentativeSlots & (height<=900 ? -1 : longTitles) : 0;
+            if(canCheckIcons && (seen.Count<count || refine!=0))RetryMissing(sheet,ids,seen,refine,longTitles);
             return ids;
         }
 
@@ -401,10 +491,15 @@ namespace Tide
         {
             const int cx=TileWidth/2, cy=TileHeight/2;
             int offset=slot*TileWidth*TileHeight;
-            int ink=0;
-            for(int i=offset;i<offset+TileWidth*TileHeight && ink<24;i++)
-                if(sheet[i]<128)ink++;
+            int ink=0, radius=0;
+            for(int i=offset;i<offset+TileWidth*TileHeight;i++)
+                if(sheet[i]<128){
+                    ink++;
+                    radius=Math.Max(radius,Math.Abs(i%TileWidth-cx));
+                }
             if(ink<24)return null;
+            // Keep the outside glyphs of wide titles inside the OCR tile.
+            if(radius*zoom>cx-6)zoom=Math.Min(1.05,(cx-2.0)/radius);
             var tile=new byte[TileWidth*TileHeight];
             for(int y=0;y<TileHeight;y++){
                 int row=offset+(cy+(int)Math.Round((y-cy)/zoom))*TileWidth;
@@ -414,15 +509,15 @@ namespace Tide
             return tile;
         }
 
-        private void RetryMissing(byte[] sheet,string[] ids,HashSet<string> original,bool retrySmall)
+        private void RetryMissing(byte[] sheet,string[] ids,HashSet<string> original,int refine,int longTitles)
         {
             // One shared deadline for the entire offer. Failures are local:
             // preserve all titles already read, even if the OCR service stalls.
             var elapsed=Stopwatch.StartNew();
             for(int slot=0;slot<ids.Length;slot++){
-                bool near=retrySmall && (tentativeSlots&(1<<slot))!=0;
+                bool near=(refine&(1<<slot))!=0;
                 if(!near && !String.IsNullOrEmpty(ids[slot]))continue;
-                byte[] tile=ZoomTitle(sheet,slot,near?1.5:1.25);
+                byte[] tile=ZoomTitle(sheet,slot,(longTitles&(1<<slot))!=0?1.05:near?1.5:1.25);
                 if(tile==null)continue;
                 int remaining=300-(int)elapsed.ElapsedMilliseconds;
                 if(remaining<=0)break;
@@ -433,8 +528,8 @@ namespace Tide
                     if(near){
                         // An exact second reading must agree with the unique
                         // first guess. A conflicting icon can still veto it.
-                        if(id==ids[slot])tentativeSlots &= ~(1<<slot);
-                        else ids[slot]="";
+                        if(id!=ids[slot])ids[slot]="";
+                        else if(!titles.ContainsKey(key+"!"))tentativeSlots &= ~(1<<slot);
                         continue;
                     }
                     if(original.Contains(id))continue;

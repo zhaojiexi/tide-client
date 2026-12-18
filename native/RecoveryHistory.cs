@@ -4,7 +4,7 @@ using System.Linq;
 
 namespace Tide
 {
-    // UI thread only. Keep IDs of complete, unresolved offers for this game.
+    // UI thread only. Keep IDs of stable, unresolved offers for this game.
     // The worker gets immutable groups and never retains a screen capture here.
     internal sealed class RecoveryHistory
     {
@@ -12,7 +12,8 @@ namespace Tide
         private readonly List<string[]> closed = new List<string[]>();
         private readonly Dictionary<string[],string> previous = new Dictionary<string[],string>();
         private readonly HashSet<string> removed = new HashSet<string>();
-        private string[] open;
+        private readonly Dictionary<string,long> offeredAt = new Dictionary<string,long>();
+        private string[] open, partial;
         private int remaining;
         private long next, deadline, nextHover;
         internal int Generation { get; private set; }
@@ -23,16 +24,49 @@ namespace Tide
             remaining = 0;
             previous.Clear();
         }
-        internal void Cancel() { Stop(); open = null; }
+        internal void Cancel() { Stop(); open = partial = null; }
+        // Losing focus or rescanning is not a pick. Retain IDs only, discard
+        // all observations and require fresh evidence after returning.
+        internal void Suspend(string[] held)
+        {
+            Archive(held ?? Empty);
+            Cancel();
+        }
+        private void Archive(string[] held)
+        {
+            if (open != null && !open.Any(id => held.Contains(id) || Blocked(id)))
+            {
+                if (closed.Count == 6) closed.RemoveAt(0);
+                closed.Add(open);
+            }
+            open = partial = null;
+        }
         internal void DiscardOffers()
         {
             Cancel();
             closed.Clear();
+            offeredAt.Clear();
             nextHover = 0;
         }
         internal void Reset() { DiscardOffers(); removed.Clear(); }
         internal bool Blocked(string id) { return removed.Contains(id); }
         internal bool OfferOpen { get { return open != null; } }
+        // Insert late confirmations before known later rounds. Never reorder
+        // existing manual entries or infer an order from the current cursor.
+        internal string[] Merge(string[] held, string[] added)
+        {
+            var result = new List<string>(held ?? Empty);
+            foreach (var id in added)
+            {
+                if (result.Contains(id) || Blocked(id) || result.Count >= 6) continue;
+                long at;
+                int pos = -1;
+                if (offeredAt.TryGetValue(id, out at))
+                    pos = result.FindIndex(other => offeredAt.ContainsKey(other) && offeredAt[other] > at);
+                result.Insert(pos < 0 ? result.Count : pos, id);
+            }
+            return result.ToArray();
+        }
         internal void Sync(string[] oldHeld, string[] held)
         {
             held = held ?? Empty;
@@ -46,25 +80,35 @@ namespace Tide
         internal void Observe(string[] stable, int misses, string[] held, long now)
         {
             held = held ?? Empty;
-            if (misses == 2 && open != null)
+            if (misses == 2)
             {
-                if (!open.Any(id => held.Contains(id) || Blocked(id)))
-                {
-                    if (closed.Count == 6) closed.RemoveAt(0);
-                    closed.Add(open);
-                }
-                open = null;
+                Archive(held);
                 return;
             }
             if (misses != 0 || stable == null) return;
-            // A partial read may be a reroll. Only a complete, stable group can
-            // start a new round. Never use a re-opened offer to verify itself.
-            if (open != null && open.SequenceEqual(stable)) return;
+            // Partial offers get an additional identical observation, including
+            // the empty positions. One fading/reroll frame cannot create a group.
+            var ids = stable.Where(id => !String.IsNullOrEmpty(id)).ToArray();
+            if (stable.Length < 3 || stable.Length > 4 || ids.Length < 2 ||
+                ids.Distinct().Count() != ids.Length) { open = partial = null; return; }
+            if (ids.Length < stable.Length)
+            {
+                if (partial == null || !partial.SequenceEqual(stable))
+                {
+                    partial = (string[])stable.Clone();
+                    open = null;
+                    return;
+                }
+            }
+            else partial = null;
+            if (open != null && open.SequenceEqual(ids)) return;
             open = null;
-            if (stable.Length < 3 || stable.Length > 4 || stable.Any(String.IsNullOrEmpty)
-                || stable.Distinct().Count() != stable.Length) return;
-            closed.RemoveAll(group => group.Any(stable.Contains));
-            if (!stable.Any(id => held.Contains(id) || Blocked(id))) open = (string[])stable.Clone();
+            closed.RemoveAll(group => group.Any(ids.Contains));
+            if (!ids.Any(id => held.Contains(id) || Blocked(id)))
+            {
+                open = ids;
+                foreach (var id in ids) offeredAt[id] = now;
+            }
             if (closed.Count > 0 && open != null) Trigger(now, true);
             else Stop();
         }

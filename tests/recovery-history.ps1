@@ -215,6 +215,42 @@ internal static class RecoverySpec
         Check(!s.history.Blocked("101"),"explicitly adding that pick again clears the block");
     }
 
+    static void MissedRounds()
+    {
+        var s=new Scenario();
+        var first=new[]{"3078","","3132"};
+        var second=new[]{"3262","1018","1149"};
+        var third=new[]{"3018","2005","2115"};
+        s.Open(first);
+        s.Open(first);
+        s.history.Suspend(Empty);
+        s.history.Cancel();
+        s.Trigger();
+        Check(Contains(s.Next(),new[]{"3078","3132"}),"two stable visible titles survive focus loss");
+        Check(s.Probe("3078").Length==0,"returning to the game is not proof of a pick");
+        s.history.Suspend(Empty);
+        s.Open(second);
+        s.Archive(second);
+        var held=new[]{"3262"};
+        s.history.Sync(Empty,held);
+        s.Archive(third);
+        s.Trigger();
+        Check(s.Probe("3078","3018").Length==0,"evidence before focus loss must not carry over");
+        var verified=s.Probe("3078","3018");
+        Check(verified.SequenceEqual(new[]{"3078","3018"}),"verify missed first and third rounds independently");
+        var result=s.history.Merge(held,verified);
+        Check(result.SequenceEqual(new[]{"3078","3262","3018"}),"late confirmations retain recorded offer order");
+        s.history.Sync(result,held);
+        Check(s.history.Merge(held,verified).SequenceEqual(held),"manual removals survive recovery");
+        s.history.Reset();
+        Check(s.history.Merge(held,new[]{"3078"}).SequenceEqual(new[]{"3262","3078"}),"new game has no old order");
+        s=new Scenario();
+        s.Open(first);s.Open(new[]{"","3078","3132"});s.history.Suspend(Empty);s.Trigger();
+        Check(s.Due().Length==0,"partial offer with moving slots does not qualify");
+        s.Open(second);s.history.Suspend(Empty);s.Trigger();s.Open(second);
+        Check(s.Due().Length==0,"returning to identical open cards cancels the archived offer");
+    }
+
     static void TooltipEligibility()
     {
         var s=new Scenario();
@@ -237,7 +273,7 @@ internal static class RecoverySpec
     static int Main()
     {
         try {
-            Eligibility();Verification();Lifecycle();LateResults();TooltipEligibility();
+            Eligibility();Verification();Lifecycle();LateResults();TooltipEligibility();MissedRounds();
             Console.WriteLine("Recovery history checks passed: "+passed);
             return 0;
         } catch(Exception ex) {Console.Error.WriteLine("FAIL "+ex.Message);return 1;}

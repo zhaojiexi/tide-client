@@ -223,6 +223,14 @@ namespace Tide
                 Box(g,37,37,10,10,5,Mint,Color.FromArgb(13,21,33));
             });
         }
+        internal static Bitmap ScreenshotNotice(string message, float scale, bool success)
+        {
+            return Tile(254,38,scale,g=>{
+                Color color=success?Mint:Gold;
+                Box(g,1,1,252,36,9,Color.FromArgb(246,12,26,37),color);
+                Text(g,message,6,0,242,38,15,color,true,1);
+            });
+        }
         internal static Bitmap RescanTile(float scale)
         {
             return Tile(94,27,scale,g=>{

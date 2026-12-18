@@ -16,6 +16,7 @@ namespace Tide
         private const string StartPage = "https://tide.local/www/index.html";
         private readonly WebView2 browser = new WebView2();
         private readonly NotifyIcon tray;
+        private readonly ScreenshotHotkey screenshots;
         private readonly CancellationTokenSource stopping = new CancellationTokenSource();
         private readonly JavaScriptSerializer json = new JavaScriptSerializer();
         private Statistics stats;
@@ -61,8 +62,11 @@ namespace Tide
             {
                 var menu = new ContextMenuStrip();
                 menu.Items.Add("打开" + Program.Title, null, (s, e) => BeginInvoke(new Action(RestoreWindow)));
+                var capture = new ToolStripMenuItem("F7 游戏截图（保存并复制）");
+                menu.Items.Add(capture);
                 menu.Items.Add("退出" + Program.Title, null, (s, e) => Close());
                 tray = new NotifyIcon { Text = Program.Title, Icon = Icon, ContextMenuStrip = menu };
+                screenshots = new ScreenshotHotkey(this, tray, capture);
                 tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) RestoreWindow(); };
                 tray.MouseDoubleClick += (s, e) => { if (e.Button == MouseButtons.Left) RestoreWindow(); };
                 tray.Visible = true;
@@ -70,6 +74,7 @@ namespace Tide
             Shown += Open;
             FormClosed += delegate {
                 stopping.Cancel();
+                if (screenshots != null) screenshots.Dispose();
                 if (tray != null)
                 {
                     tray.Visible = false;
@@ -83,6 +88,7 @@ namespace Tide
 
         protected override void WndProc(ref Message message)
         {
+            if (screenshots != null && screenshots.HandleMessage(message)) return;
             // Handle the title-bar X / Alt+F4 only. Close() for the tray's Exit
             // command, updates and fatal errors must still terminate the process.
             const int WM_SYSCOMMAND = 0x0112, SC_CLOSE = 0xF060;
@@ -571,6 +577,10 @@ namespace Tide
                     result.endClears=state.held.length===0 && lastOffer.length===0 && !get('.held-icon');
                     const revision=gameRevision;
                     const recovered=hero().pairs[0].slice(0,2).map(String);
+                    receiveHeld({hero:state.hero,ids:[recovered[1]],revision:sessionRevision});
+                    receiveHeld({hero:state.hero,ids:[...recovered,recovered[0]],revision:sessionRevision});
+                    result.lateFirst=state.held.join(',')===recovered.join(',');
+                    click('[data-do=reset]');
                     receiveHeld({hero:state.hero,ids:[...recovered,recovered[0]],revision:sessionRevision});
                     result.batch=state.held.length===2 && recovered.every(id=>state.held.includes(id));
                     click('[data-do=reset]');

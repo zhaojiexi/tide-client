@@ -119,8 +119,17 @@ class EndToEnd {
                     var cards=new[]{group[j],group[(j+1)%group.Length],group[(j+2)%group.Length]};
                     string[] ids;
                     using(var screen=Scene(size,cards)){
+                        var first=reader.Read(screen,size);
                         ids=reader.Read(screen,size);
-                        if(!ids.SequenceEqual(reader.Read(screen,size)))throw new Exception("Unstable");
+                        if(first.Count(id=>!String.IsNullOrEmpty(id))>=2 && !first.SequenceEqual(ids))
+                            throw new Exception("Replaced a valid offer");
+                        if(!ids.SequenceEqual(reader.Read(screen,size)))throw new Exception("Unstable after retry");
+                        for(int k=0;k<ids.Length;k++)
+                            if(!String.IsNullOrEmpty(ids[k]) && (k>=cards.Length || cards[k]!=ids[k])){
+                                Console.Error.WriteLine("Unexpected title at {0}p: expected {1}, got {2}",h,
+                                    String.Join(",",cards),String.Join(",",ids));
+                                return 1;
+                            }
                     }
                     bool complete=ids.Length==3 && ids.All(id=>!String.IsNullOrEmpty(id));
                     for(int i=0;i<3 && j+i<group.Length;i++){
