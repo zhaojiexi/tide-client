@@ -218,20 +218,20 @@ internal static class RecoverySpec
     static void TooltipEligibility()
     {
         var s=new Scenario();
+        Check(!s.history.OfferOpen,"late start allows independent tooltip verification");
         s.Open(A);
-        Check(!s.history.HasClosed && s.history.TooltipCandidates(Empty).Length==0,"open offers cannot verify themselves");
+        Check(s.history.OfferOpen,"open offers cannot verify themselves");
         s.Archive(A);
-        Check(s.history.HasClosed && s.history.TooltipCandidates(Empty).SequenceEqual(A),"closed offer eligible for tooltip");
-        Check(s.history.TooltipCandidates(new[]{"101"}).Length==0,"one held ID resolves all alternatives");
+        Check(!s.history.OfferOpen,"closed offer eligible for tooltip");
         s.Open(B);
-        Check(s.history.TooltipCandidates(Empty).Length==0,"hold verification during next offer");
+        Check(s.history.OfferOpen,"hold verification during next offer");
         s.Archive(B);
         s.history.Sync(new[]{"101"},Empty);
-        Check(s.history.TooltipCandidates(Empty).SequenceEqual(B),"manual deletion excludes the entire old group");
+        Check(!s.history.OfferOpen && s.history.Blocked("101"),"manual deletion remains blocked without a pending offer");
         s.Open(B);s.history.Cancel();
-        Check(s.history.TooltipCandidates(Empty).Length==0,"reopening withdraws old tooltip candidates");
+        Check(!s.history.OfferOpen && s.history.Blocked("101"),"cancel keeps manual removal");
         s.Archive(C);s.history.Reset();
-        Check(!s.history.HasClosed && s.history.TooltipCandidates(Empty).Length==0,"no tooltip candidates across sessions");
+        Check(!s.history.OfferOpen && !s.history.Blocked("101"),"new game restores tooltip verification");
     }
 
     static int Main()

@@ -53,8 +53,8 @@ namespace Tide
         internal static Rectangle Band(Size client)
         {
             int width = Math.Min(client.Width, (int)Math.Ceiling(client.Height * 1.32));
-            return new Rectangle((client.Width - width) / 2, (int)(client.Height * .378),
-                                 width, (int)Math.Ceiling(client.Height * .064));
+            return new Rectangle((client.Width - width) / 2, (int)(client.Height * .353),
+                                 width, (int)Math.Ceiling(client.Height * .114));
         }
 
         internal static Point[] Anchors(Size client, int count)
@@ -66,26 +66,63 @@ namespace Tide
             return row;
         }
 
+        // Find a common line of title-sized strokes. Category tags beneath a
+        // title are smaller, and do not occupy all the same columns as the name.
+        private static int TitleCenter(BitmapData data, Size client, int count)
+        {
+            int h=client.Height, middle=data.Height/2, left=Band(client).Left;
+            int radius=(int)(h*.052), step=Math.Max(1,h/480), reach=(int)(h*.039);
+            int start=0, best=0, center=middle;
+            var anchors=Anchors(client,count);
+            for(int y=middle-reach;y<=middle+reach;y++){
+                int active=0;
+                foreach(var anchor in anchors){
+                    int x0=anchor.X-left-radius, x1=x0+radius*2;
+                    if(x0<0 || x1>=data.Width)continue;
+                    int ink=0, total=0;
+                    for(int x=x0;x<=x1;x+=step){
+                        if(Marshal.ReadByte(data.Scan0,y*data.Stride+x*4+1)>154)ink++;
+                        total++;
+                    }
+                    if(ink*20>=total && ink*5<total*4)active++;
+                }
+                if(active>=count-1){
+                    if(start==0)start=y;
+                    continue;
+                }
+                if(start==0)continue;
+                int length=y-start, mid=(start+y)/2;
+                if(length>best && length>=h*.011 && length<=h*.029 && Math.Abs(mid-middle)<=h*.026){
+                    center=mid;best=length;
+                }
+                start=0;
+            }
+            return Math.Abs(center-middle)<=h*.003 ? middle : center;
+        }
+
         // Reject ordinary scenes using sparse samples of the central glyphs and
         // the dark area above and below them. Do not call the OCR engine here.
-        private static int Score(BitmapData data, Size client, int count)
+        private static int Score(BitmapData data, Size client, int count, int cy)
         {
             int score = 0, h = client.Height, step = Math.Max(1, h / 360);
             int rx = (int)(h * .052), ry = (int)(h * .019);
-            int left = Band(client).Left, cy = data.Height / 2;
+            int left = Band(client).Left;
             foreach (Point point in Anchors(client, count))
             {
                 int cx = point.X - left;
                 if (cx - rx < 0 || cx + rx >= data.Width) return -1;
-                int bright = 0, dark = 0, total = 0, margin = 0, quiet = 0;
+                int bright = 0, dark = 0, total = 0, margin = 0, above = 0, below = 0, gap = 0;
                 for (int x = -rx; x <= rx; x += step)
                 {
                     int side = (int)(h * .025);
-                    if (Marshal.ReadByte(data.Scan0, (cy - side) * data.Stride + (cx + x) * 4 + 1) < 120) ++quiet;
-                    if (Marshal.ReadByte(data.Scan0, (cy + side) * data.Stride + (cx + x) * 4 + 1) < 120) ++quiet;
+                    if (Marshal.ReadByte(data.Scan0, (cy - side) * data.Stride + (cx + x) * 4 + 1) < 120) ++above;
+                    if (Marshal.ReadByte(data.Scan0, (cy + side) * data.Stride + (cx + x) * 4 + 1) < 120) ++below;
+                    if (Marshal.ReadByte(data.Scan0, (cy + (int)(h*.015)) * data.Stride + (cx + x) * 4 + 1) < 120) ++gap;
                     margin += 2;
                 }
-                if (quiet * 5 < margin * 4) continue;
+                // The bright type tags can occupy the lower margin. In that
+                // case require a dark separator immediately below the title.
+                if ((above + Math.Max(below,gap)) * 5 < margin * 4) continue;
                 for (int y = -ry; y <= ry; y += step)
                 {
                     int offset = (cy + y) * data.Stride + cx * 4;
@@ -150,7 +187,7 @@ namespace Tide
 
         // Normalize to black-on-white and stack the titles in a single OCR job.
         // Ignore bright vertical strokes spanning the whole strip (card borders).
-        private static byte[] Stack(BitmapData data, Size client, int count)
+        private static byte[] Stack(BitmapData data, Size client, int count, int cy)
         {
             byte[] sheet = new byte[TileWidth * TileHeight * count];
             for (int j = 0; j < sheet.Length; ++j) sheet[j] = 255;
@@ -169,7 +206,7 @@ namespace Tide
                     int bright = 0;
                     for (int y = 14; y < TileHeight - 14; ++y)
                     {
-                        double sourceY = data.Height / 2 + (y - TileHeight / 2) * client.Height / 1600.0;
+                        double sourceY = cy + (y - TileHeight / 2) * client.Height / 1600.0;
                         int sy = (int)sourceY, offset = sy * data.Stride + sx * 4 + 1;
                         double dy = sourceY - sy;
                         double top = Marshal.ReadByte(data.Scan0, offset) * (1 - dx) + Marshal.ReadByte(data.Scan0, offset + 4) * dx;
@@ -181,6 +218,14 @@ namespace Tide
                     }
                     if (bright > 64)
                         for (int y = 14; y < TileHeight - 14; ++y) sheet[first + y * TileWidth] = 255;
+                }
+                // Do not append the line of type tags to the recognized title.
+                for(int y=TileHeight/2+19;y<TileHeight-14;y++){
+                    int pos=(slot*TileHeight+y)*TileWidth, ink=0;
+                    for(int x=12;x<TileWidth-12;x++)if(sheet[pos+x]<128)ink++;
+                    if(ink>5)continue;
+                    for(int i=pos;i<(slot+1)*TileHeight*TileWidth;i++)sheet[i]=255;
+                    break;
                 }
             }
             return sheet;
@@ -197,7 +242,7 @@ namespace Tide
         {
             int width=Math.Min(client.Width,(int)Math.Ceiling(client.Height*1.18));
             int top=(int)(client.Height*.20);
-            return new Rectangle((client.Width-width)/2,top,width,Band(client).Top-top);
+            return new Rectangle((client.Width-width)/2,top,width,(int)(client.Height*.378)-top);
         }
 
         private string[] ReuseIcons(Size client)
@@ -250,7 +295,8 @@ namespace Tide
             BitmapData data = band.LockBits(new Rectangle(Point.Empty, band.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
             try
             {
-                int three = Score(data, client, 3), four = Score(data, client, 4);
+                int cy3=TitleCenter(data,client,3), cy4=TitleCenter(data,client,4);
+                int three = Score(data, client, 3, cy3), four = Score(data, client, 4, cy4);
                 detected = three >= 2 || four >= 3;
                 count = four >= 3 && four > three ? 4 : 3;
                 if(!detected) count = confirmed==null ? 0 : confirmed.Length;
@@ -266,7 +312,7 @@ namespace Tide
                     Status = "等待选牌";
                     return None;
                 }
-                sheet = detected ? Stack(data, client, count) : null;
+                sheet = detected ? Stack(data, client, count, count==4 ? cy4 : cy3) : null;
             }
             finally { band.UnlockBits(data); }
 
@@ -274,7 +320,7 @@ namespace Tide
             try
             {
                 tentativeSlots=0;
-                string[] found = sheet==null ? kept : Recognize(sheet, count, kept);
+                string[] found = sheet==null ? kept : Recognize(sheet, count, kept, client.Height);
                 int matched = 0;
                 foreach (string id in found) if (!String.IsNullOrEmpty(id)) ++matched;
                 bool valid = matched >= 2 || (matched==1 && kept!=null && found.SequenceEqual(kept));
@@ -318,7 +364,7 @@ namespace Tide
             return read;
         }
 
-        private string[] Recognize(byte[] sheet, int count, string[] kept)
+        private string[] Recognize(byte[] sheet, int count, string[] kept, int height)
         {
             string[] read=readText(sheet,count,5000);
             var ids = new string[count];
@@ -344,13 +390,14 @@ namespace Tide
                     ++exact;
                 }
             if(exact==0)return None;
-            if(canCheckIcons && seen.Count<count)RetryMissing(sheet,ids,seen);
+            bool retrySmall=height<=900 && exact>=2 && tentativeSlots!=0;
+            if(canCheckIcons && (seen.Count<count || retrySmall))RetryMissing(sheet,ids,seen,retrySmall);
             return ids;
         }
 
         // Windows OCR sometimes drops a whole short line when reading the
-        // stack. Enlarge only the missing row in memory, centered at 1.25x.
-        private static byte[] ZoomTitle(byte[] sheet,int slot)
+        // stack. Enlarge one row at a time, centered on its title.
+        private static byte[] ZoomTitle(byte[] sheet,int slot,double zoom)
         {
             const int cx=TileWidth/2, cy=TileHeight/2;
             int offset=slot*TileWidth*TileHeight;
@@ -360,28 +407,37 @@ namespace Tide
             if(ink<24)return null;
             var tile=new byte[TileWidth*TileHeight];
             for(int y=0;y<TileHeight;y++){
-                int row=offset+(cy+(int)Math.Round((y-cy)/1.25))*TileWidth;
+                int row=offset+(cy+(int)Math.Round((y-cy)/zoom))*TileWidth;
                 for(int x=0;x<TileWidth;x++)
-                    tile[y*TileWidth+x]=sheet[row+cx+(int)Math.Round((x-cx)/1.25)];
+                    tile[y*TileWidth+x]=sheet[row+cx+(int)Math.Round((x-cx)/zoom)];
             }
             return tile;
         }
 
-        private void RetryMissing(byte[] sheet,string[] ids,HashSet<string> original)
+        private void RetryMissing(byte[] sheet,string[] ids,HashSet<string> original,bool retrySmall)
         {
             // One shared deadline for the entire offer. Failures are local:
             // preserve all titles already read, even if the OCR service stalls.
             var elapsed=Stopwatch.StartNew();
             for(int slot=0;slot<ids.Length;slot++){
-                if(!String.IsNullOrEmpty(ids[slot]))continue;
-                byte[] tile=ZoomTitle(sheet,slot);
+                bool near=retrySmall && (tentativeSlots&(1<<slot))!=0;
+                if(!near && !String.IsNullOrEmpty(ids[slot]))continue;
+                byte[] tile=ZoomTitle(sheet,slot,near?1.5:1.25);
                 if(tile==null)continue;
                 int remaining=300-(int)elapsed.ElapsedMilliseconds;
                 if(remaining<=0)break;
                 try{
                     string id;
                     string key=Clean(readText(tile,1,remaining)[0]);
-                    if(!titles.TryGetValue(key,out id) || id.Length==0 || original.Contains(id))continue;
+                    if(!titles.TryGetValue(key,out id) || id.Length==0)continue;
+                    if(near){
+                        // An exact second reading must agree with the unique
+                        // first guess. A conflicting icon can still veto it.
+                        if(id==ids[slot])tentativeSlots &= ~(1<<slot);
+                        else ids[slot]="";
+                        continue;
+                    }
+                    if(original.Contains(id))continue;
                     int other=Array.IndexOf(ids,id);
                     if(other>=0){
                         // Two retries suggest the same ID: neither slot is reliable.

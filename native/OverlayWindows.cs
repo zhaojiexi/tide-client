@@ -60,15 +60,13 @@ namespace Tide
         }
     }
 
-    // Only this small control accepts a click. The panel and all other labels
-    // remain click-through, and the game keeps keyboard focus.
-    internal sealed class RescanButton : PassiveLabel
+    // Only the small buttons accept clicks. Hover and rescan keep game focus.
+    internal sealed class OverlayButton : PassiveLabel
     {
-        internal RescanButton()
+        internal OverlayButton()
         {
             SetStyle(ControlStyles.Selectable,false);
             Cursor=Cursors.Hand;
-            AccessibleName="重新识别当前海克斯卡牌";
         }
         protected override CreateParams CreateParams {
             get { var cp=base.CreateParams; cp.ExStyle &= ~0x20; return cp; }
@@ -128,13 +126,23 @@ namespace Tide
         }
         internal static Rectangle RescanAt(Size size,float scale,bool waiting)
         {
+            return ButtonAt(size,scale,waiting,waiting?200:254,waiting?52:383);
+        }
+        internal static Rectangle MainAt(Size size,float scale,bool waiting)
+        {
+            return ButtonAt(size,scale,waiting,waiting?14:254,waiting?52:508);
+        }
+        private static Rectangle ButtonAt(Size size,float scale,bool waiting,int x,int y)
+        {
             var p=PanelAt(size,scale,(int)Math.Ceiling((waiting?OverlayArt.WaitingWidth:OverlayArt.Width)*scale));
-            p.Offset((int)Math.Round((waiting?200:254)*scale),(int)Math.Round((waiting?52:383)*scale));
+            p.Offset((int)Math.Round(x*scale),(int)Math.Round(y*scale));
             return new Rectangle(p,new Size((int)Math.Ceiling(94*scale),(int)Math.Ceiling(27*scale)));
         }
         internal static Point AtSlot(Rectangle r, Size size, Size tile, bool cards)
         {
-            int y=cards?r.Bottom+3:r.Bottom+2;
+            // At small lobby sizes a fixed gap can push a team badge into
+            // the next portrait's recognition rectangle.
+            int y=r.Bottom+(cards?3:Math.Min(2,size.Height/400));
             if (y+tile.Height>size.Height) y=r.Top-tile.Height-3;
             return new Point(Math.Max(0,Math.Min(size.Width-tile.Width,r.X+(r.Width-tile.Width)/2)),Math.Max(0,y));
         }
@@ -154,7 +162,8 @@ namespace Tide
         private readonly Bitmap scene;
         private int page;
         private bool open,lobbyConfirmed;
-        private readonly string[] modes={"备战席","局内小窗","三选一"};
+        private readonly string[] modes={"选人界面","局内小窗","三选一"};
+        private readonly string[] team={"86","41","111","54","166"};
         private readonly string[] bench, cards;
         private readonly Timer leave = new Timer { Interval=950 };
         private readonly Timer feedback = new Timer { Interval=1800 };
@@ -163,7 +172,8 @@ namespace Tide
         {
             art=new OverlayArt(data); opt=config;
             hero=data.Hero(config.hero)!=null?config.hero:"157";
-            bench=new[]{"157","222","4","99","64","114","22","103","81","67"}.Where(id=>data.Hero(id)!=null).ToArray();
+            bench=new[]{"157","222","4","99","64","114","22","103","81","67","18"}
+                .Where(id=>id!=hero && data.Hero(id)!=null).Take(10).ToArray();
             var chosen=(config.candidates??new string[0]).Where(id=>((Dictionary<string,object>)data.Hero(hero)["augments"]).ContainsKey(id));
             var sample=data.Popular(hero,config.stage).Take(9).Where((v,i)=>i==0 || i==3 || i==7).ToList();
             if(!chosen.Any() && sample.Count>=2 && data.DestinyItems(hero).Length>0)
@@ -192,16 +202,31 @@ namespace Tide
         protected override void OnKeyDown(KeyEventArgs e) { if(e.KeyCode==Keys.Escape)Close();else base.OnKeyDown(e); }
         private bool Waiting { get { return page==0 && !lobbyConfirmed; } }
         private int PreviewHeight { get { return art.PanelHeight(Waiting?null:hero,opt,page==0); } }
+        private static float PreviewScale(Size size,int panelHeight,bool lobby)
+        {
+            float scale=LabelLayout.PanelScale(size,panelHeight);
+            // Leave room for the bench when the preview is tall and narrow.
+            return lobby?Math.Min(scale,size.Width*.45f/OverlayArt.Width):scale;
+        }
+        private bool OverMain(Point at)
+        {
+            if(!open || page==0)return false;
+            Size area=new Size(ClientSize.Width,ClientSize.Height-54);
+            return LabelLayout.MainAt(area,PreviewScale(area,PreviewHeight,false),false).Contains(at.X,at.Y-54);
+        }
         private bool OverRescan(Point at)
         {
             if(!open || LabelLayout.ActionFor(page==0,Waiting,opt)==RescanAction.None)return false;
             Size area=new Size(ClientSize.Width,ClientSize.Height-54);
-            return LabelLayout.RescanAt(area,LabelLayout.PanelScale(area,PreviewHeight),Waiting).Contains(at.X,at.Y-54);
+            return LabelLayout.RescanAt(area,PreviewScale(area,PreviewHeight,page==0),Waiting).Contains(at.X,at.Y-54);
         }
         protected override void OnMouseDown(MouseEventArgs e)
         {
             if (e.Y<52 && e.X>=168 && e.X<468) {
                 leave.Stop();feedback.Stop();page=(e.X-168)/100;open=page==1;lobbyConfirmed=opt.manual;Invalidate();
+            } else if(e.Button==MouseButtons.Left && OverMain(e.Location)) {
+                Close();
+                return;
             } else if(e.Button==MouseButtons.Left && OverRescan(e.Location)) {
                 leave.Stop();Cursor=Cursors.Default;
                 if(page==0)lobbyConfirmed=true;
@@ -213,9 +238,9 @@ namespace Tide
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            Cursor=OverRescan(e.Location)?Cursors.Hand:Cursors.Default;
+            Cursor=OverRescan(e.Location) || OverMain(e.Location)?Cursors.Hand:Cursors.Default;
             Size area=new Size(ClientSize.Width,ClientSize.Height-54);
-            float s=LabelLayout.PanelScale(area,PreviewHeight);
+            float s=PreviewScale(area,PreviewHeight,page==0);
             var point=LabelLayout.Corner(area,s);
             var hot=new Rectangle(point,new Size((int)(50*s),(int)(50*s)));
             var body=LabelLayout.PanelBounds(area,s,Waiting,PreviewHeight);
@@ -227,6 +252,28 @@ namespace Tide
         protected override void OnPaint(PaintEventArgs e) { Draw(e.Graphics,ClientSize,page,open); }
         private static void Label(Graphics g,string t,float x,float y,float w,float h,float fs,Color c,bool bold=false,int align=0)
         { OverlayArt.Text(g,t,x,y,w,h,fs,c,bold,align); }
+        private void DrawTeam(Graphics g,Size size,int right)
+        {
+            int player=Array.IndexOf(team,hero);
+            if(player<0)player=3;
+            var first=LobbyReader.TeamSlot(size,0);
+            Label(g,"我方英雄",first.X,first.Top*.35f,right-first.X,32,16,Gray,true);
+            for(int i=0;i<team.Length;i++){
+                bool self=lobbyConfirmed && i==player;
+                string id=self?hero:team[i];
+                var info=art.Data.Hero(id);
+                if(info==null)continue;
+                var face=LobbyReader.TeamSlot(size,i);
+                int side=Math.Min(face.Width,face.Height);
+                int x=face.Right+9, cy=face.Top+face.Height/2;
+                art.Icon(g,"heroes",id,face.Left+(face.Width-side)/2,cy-side/2,side,true);
+                using(var badge=art.TeamBadge(id,size))
+                    g.DrawImageUnscaled(badge,LabelLayout.AtSlot(face,size,badge.Size,false));
+                bool subtitle=side>=44 && right-x>=90;
+                Label(g,info["name"].ToString(),x,cy-(subtitle?23:12),right-x,24,side>=44?16:13,self?Gold:White,true);
+                if(subtitle)Label(g,info["title"].ToString(),x,cy+1,right-x,22,12,Gray);
+            }
+        }
         private void Draw(Graphics g,Size frame,int mode,bool expanded)
         {
             var saved=g.Save();
@@ -244,27 +291,35 @@ namespace Tide
             g.SetClip(new Rectangle(0,0,w,h),CombineMode.Intersect);
             bool waiting=mode==0 && !lobbyConfirmed;
             string showHero=waiting?null:hero;
-            float s=LabelLayout.PanelScale(size,art.PanelHeight(showHero,opt,mode==0));
+            int panelHeight=art.PanelHeight(showHero,opt,mode==0);
+            float s=PreviewScale(size,panelHeight,mode==0);
             float rs=Math.Max(w/(float)scene.Width,h/(float)scene.Height);
             g.DrawImage(scene,(w-scene.Width*rs)*.5f,(h-scene.Height*rs)*.5f,scene.Width*rs,scene.Height*rs);
             using(var dark=new LinearGradientBrush(new Rectangle(0,0,w,h),Color.FromArgb(123,5,13,25),Color.FromArgb(212,6,14,25),90f))
                 g.FillRectangle(dark,0,0,w,h);
             if(mode==0){
-                int room=expanded && lobbyConfirmed?w-(int)(OverlayArt.Width*s)-24:w;
-                float gap=Math.Min((room-30)/10f,h*.126f);
+                int left=w/5;
+                DrawTeam(g,size,left);
+                int right=expanded?LabelLayout.PanelBounds(size,s,waiting,panelHeight).Left:w;
+                int room=right-left;
+                int columns=room<680?5:10;
+                float gap=Math.Min((room-20)/(float)columns,h*(columns==5?.115f:.126f));
                 int edge=(int)(gap*.77f);
-                int origin=(int)((room-gap*bench.Length)/2);
-                Label(g,"可用英雄",0,h*.16f,room,44,24,White,true,1);
+                int origin=left+(int)((room-gap*Math.Min(columns,bench.Length))/2);
+                int top=(int)(h*(columns==5?.22f:.30f));
+                Label(g,"备战席",left,top-h*.15f,room,44,24,White,true,1);
                 for(int i=0;i<bench.Length;i++){
                     string id=bench[i];
-                    var slot=new Rectangle((int)(origin+gap*i+(gap-edge)/2), (int)(h*.30f),edge,edge);
+                    var slot=new Rectangle((int)(origin+gap*(i%columns)+(gap-edge)/2),
+                        top+(i/columns)*((int)Math.Ceiling(gap*1.22f)+28),edge,edge);
                     art.Icon(g,"heroes",id,slot.X,slot.Y,edge);
                     using(var badge=art.Bench(id,false,Math.Min(1.45f,gap/86f)))
                         g.DrawImageUnscaled(badge,LabelLayout.AtSlot(slot,size,badge.Size,false));
                     Label(g,art.Data.Hero(id)["name"].ToString(),slot.X-gap*.13f,slot.Bottom+gap*.42f,edge+gap*.26f,28,13,Gray,false,1);
                 }
-                Label(g,lobbyConfirmed?"已确认 · "+art.Data.Hero(hero)["name"]:"备战席胜率",0,h*.66f,room,44,25,White,true,1);
-                Label(g,lobbyConfirmed?"悬停右上角头像查看出装和加点":"悬停右上角「潮」字，点击「重新识别」模拟选中英雄",0,h*.66f+53,room,30,14,Gray,false,1);
+                Label(g,lobbyConfirmed?"已确认 · "+art.Data.Hero(hero)["name"]:"队伍和备战席胜率",left,h*.66f,room,44,25,White,true,1);
+                string hint=lobbyConfirmed?"悬停右上角头像查看出装和加点":expanded?"点击「重新识别」模拟选中英雄":"悬停右上角「潮」字，点击「重新识别」模拟选中英雄";
+                Label(g,hint,left,h*.66f+53,room,30,14,Gray,false,1);
             }
             if(mode==1){
                 int tw=Math.Max(420,w-(int)(OverlayArt.Width*s)-70);
@@ -302,6 +357,8 @@ namespace Tide
                 g.DrawImageUnscaled(tile,expanded?LabelLayout.PanelAt(size,s,tile.Width):LabelLayout.DockAt(size,s,tile.Width));
             if(expanded && LabelLayout.ActionFor(mode==0,waiting,opt)!=RescanAction.None)
                 using(var button=OverlayArt.RescanTile(s))g.DrawImageUnscaled(button,LabelLayout.RescanAt(size,s,waiting).Location);
+            if(expanded && mode!=0)
+                using(var button=OverlayArt.MainTile(s))g.DrawImageUnscaled(button,LabelLayout.MainAt(size,s,waiting).Location);
             g.Restore(saved);
         }
         internal void Export(string directory)

@@ -35,6 +35,12 @@ namespace Tide
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hwnd, int command);
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hwnd);
 
         internal MainWindow()
         {
@@ -54,10 +60,11 @@ namespace Tide
             if (!Program.SmokeTest)
             {
                 var menu = new ContextMenuStrip();
-                menu.Items.Add("打开" + Program.Title, null, (s, e) => RestoreWindow());
+                menu.Items.Add("打开" + Program.Title, null, (s, e) => BeginInvoke(new Action(RestoreWindow)));
                 menu.Items.Add("退出" + Program.Title, null, (s, e) => Close());
                 tray = new NotifyIcon { Text = Program.Title, Icon = Icon, ContextMenuStrip = menu };
                 tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) RestoreWindow(); };
+                tray.MouseDoubleClick += (s, e) => { if (e.Button == MouseButtons.Left) RestoreWindow(); };
                 tray.Visible = true;
             }
             Shown += Open;
@@ -254,6 +261,7 @@ namespace Tide
                     if(stopping.IsCancellationRequested || revision!=optionsRevision || task!=pendingData || layerPath!=stats.DataPath)return;
                     if(gameLayer==null){
                         gameLayer=new GameOverlay(data,OverlayStatus);
+                        gameLayer.OpenMain+=RestoreWindow;
                         gameLayer.HeldConfirmed+=NotifyHeld;
                         gameLayer.LastOffer+=NotifyOffer;
                     } else gameLayer.UpdateData(data);
@@ -332,10 +340,22 @@ namespace Tide
 
         private void RestoreWindow()
         {
-            if(stopping.IsCancellationRequested)return;
-            if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
+            if(stopping.IsCancellationRequested || IsDisposed || Disposing)return;
             if(!Visible)Show();
+            // A managed window can remain hidden at the OS level, e.g. after
+            // a hidden launch. Activate alone cannot make that window visible.
+            const int SW_RESTORE=9, SW_SHOW=5;
+            if(WindowState==FormWindowState.Minimized)ShowWindow(Handle,SW_RESTORE);
+            if(!IsWindowVisible(Handle))ShowWindow(Handle,SW_SHOW);
+            if(WindowState==FormWindowState.Normal){
+                var area=Screen.FromRectangle(Bounds).WorkingArea;
+                var titleBar=new Rectangle(Left,Top,Width,SystemInformation.CaptionHeight);
+                if(!area.IntersectsWith(titleBar))
+                    Location=new Point(area.Left+Math.Max(0,(area.Width-Width)/2),area.Top+Math.Max(0,(area.Height-Height)/2));
+            }
+            BringToFront();
             Activate();
+            SetForegroundWindow(Handle);
         }
 
         internal void Reopen()

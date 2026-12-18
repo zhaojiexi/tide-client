@@ -62,8 +62,40 @@ class EndToEnd {
         return bmp;
     }
 
+    static void CheckTracker()
+    {
+        string[] full={"A","B","C"}, empty=new string[0], fading={"A","",""};
+        Func<string[],string[],long,HeldTracker> close=(last,reference,time)=>{
+            var tracker=new HeldTracker();
+            tracker.Observe(full,0,1000,empty,full);
+            tracker.Observe(last,0,time,empty,reference);
+            tracker.Observe(empty,1,time+250,empty,reference);
+            tracker.Observe(empty,2,time+500,empty,reference);
+            return tracker;
+        };
+        var t=close(fading,full,1300);
+        if(!t.Due(2000).SequenceEqual(full))throw new Exception("Lost full offer during fade");
+        if(close(fading,null,1300).Pending || close(fading,full,2500).Pending ||
+           close(new[]{"","A",""},full,1300).Pending || close(new[]{"D","",""},full,1300).Pending)
+            throw new Exception("Preserved unverified or changed offer");
+        if(!close(new[]{"D","","C"},full,1300).Due(2000).SequenceEqual(new[]{"D","C"}))
+            throw new Exception("Reroll should replace stale IDs");
+        if(t.Verify(null,2000)!=null || t.Verify(null,2700)!=null || t.Verify(null,4100)!=null ||
+           t.Verify("C",5500)!=null || t.Verify("C",5900)!="C" || t.Pending)
+            throw new Exception("Late HUD confirmation failed");
+        t=close(fading,full,1300);
+        foreach(long at in new long[]{2000,2700,4100,5500,5900})
+            if(t.Verify(at==5500?"C":null,at)!=null)throw new Exception("Single hit must never count");
+        if(t.Pending)throw new Exception("Unbounded HUD retries");
+        t=close(fading,full,1300);
+        if(t.Verify("A",2000)!=null || t.Verify("A",11000)!=null || t.Pending)
+            throw new Exception("Expired offer revived");
+        Console.WriteLine("PASS fading, changed, expired and late HUD confirmations");
+    }
+
     [MTAThread]
     static int Main(string[] args) {
+        CheckTracker();
         string root=Path.GetFullPath(args[0]);
         var js=new JavaScriptSerializer{MaxJsonLength=33554432};
         Map stats=(Map)js.DeserializeObject(File.ReadAllText(root+"/data/stats.json"));

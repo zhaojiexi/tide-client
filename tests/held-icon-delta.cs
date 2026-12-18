@@ -1,0 +1,116 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Collections.Generic;
+using System.Web.Script.Serialization;
+using Tide;
+
+class HeldIconDelta
+{
+    static Dictionary<string,int> cells;
+    static Bitmap atlas;
+    static void Stamp(Bitmap img,string id,int x,int y,int size,int opacity=255){
+        int index=cells["augments/"+id];
+        using(var g=Graphics.FromImage(img)){
+            g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+            g.DrawImage(atlas,new Rectangle(x,y,size,size),index%24*52+1,index/24*52+1,50,50,GraphicsUnit.Pixel);
+            if(opacity<255) using(var b=new SolidBrush(Color.FromArgb(255-opacity,30,30,30))) g.FillRectangle(b,x,y,size,size);
+        }
+    }
+    static Bitmap Canvas(Size size){
+        var roi=HeldIconReader.Area(size);
+        var bmp=new Bitmap(roi.Width,roi.Height);
+        using(var g=Graphics.FromImage(bmp)) g.Clear(Color.FromArgb(28,35,40));
+        return bmp;
+    }
+    static void Box(Bitmap bmp, int x, int y, int w, int h, int c) {
+        using (var g = Graphics.FromImage(bmp))
+        using (var b = new SolidBrush(Color.FromArgb(c,c,c))) g.FillRectangle(b, x, y, w, h);
+    }
+    static int passed;
+    static void Check(bool ok, string label)
+    {
+        if (!ok) throw new Exception(label);
+        ++passed;
+    }
+
+    static void Main(string[] args)
+    {
+        string root = args[0];
+        cells = new JavaScriptSerializer().Deserialize<Dictionary<string,int>>(File.ReadAllText(root+"/assets/overlay.json"));
+        atlas = new Bitmap(root+"/assets/overlay.png");
+        var reader = new HeldIconReader(root);
+        string[] empty = new string[0];
+        string[] offer = {"3018","3132","3081"};
+        string[] shared = {"1018","1149","3081"};
+        foreach (int h in new[] {720,1080,1440})
+        {
+            var size = new Size(h * 16 / 9, h);
+            int side = h / 30;
+            using (var bg = Canvas(size))
+            {
+                // A small, stationary solid HUD bar can weakly match a different-sized glyph.
+                Box(bg, 80, 30, 6, 8, 179);
+                // Another bar crosses the upper left corner of the new glyph.
+                Box(bg, 200, 90, side / 3, side / 4, 179);
+                var before = HeldIconReader.Baseline(bg, size);
+                Check(reader.MatchNew(bg, size, offer, empty, before) == null, "unchanged HUD");
+                using (var after = (Bitmap)bg.Clone())
+                {
+                    Stamp(after, "3018", 200, 90, side);
+                    Check(reader.MatchNew(after, size, offer, empty, before) == "3018", "new glyph over bar at " + h);
+                    Check(reader.MatchNew(after, size, offer, new[]{"3018"}, before) == null, "already held");
+                    Check(reader.MatchNew(after, size, shared, empty, before) == null, "absent from offer");
+                    Check(reader.MatchNew(after, size, offer, empty, null) == null, "missing baseline");
+                    Stamp(after, "3132", 330, 90, side);
+                    Check(reader.MatchNew(after, size, offer, empty, before) == null, "conflicting additions");
+                }
+                using (var after = (Bitmap)bg.Clone())
+                {
+                    Stamp(after, "1018", 200, 90, side);
+                    Check(reader.MatchNew(after, size, shared, empty, before) == null, "shared glyph");
+                }
+                using (var after = (Bitmap)bg.Clone())
+                {
+                    Stamp(after, "3081", 200, 90, side);
+                    Check(reader.MatchNew(after, size, shared, empty, before) == "3081", "unrelated shared glyphs");
+                    Stamp(after, "3081", 330, 90, side);
+                    Check(reader.MatchNew(after, size, shared, empty, before) == null, "same glyph twice");
+                }
+                using (var after = (Bitmap)bg.Clone())
+                {
+                    Box(after, 330, 90, side, side, 210);
+                    Check(reader.MatchNew(after, size, offer, empty, before) == null, "new panel only");
+                }
+            }
+            using (var bg = Canvas(size))
+            using (var after = Canvas(size))
+            {
+                Stamp(bg, "3018", 80, 30, side, 135);
+                var before = HeldIconReader.Baseline(bg, size);
+                Stamp(after, "3018", 200, 90, side);
+                Check(reader.MatchNew(after, size, offer, empty, before) == null, "old dimmed glyph moved");
+                Stamp(bg, "3018", 80, 30, side);
+                Check(reader.MatchNew(bg, size, offer, empty, before) == null, "same glyph brightened");
+            }
+        }
+        // A dim glyph over a bright HUD element can move when the HUD reflows.
+        var small = new Size(1280, 720);
+        using (var bg = Canvas(small))
+        {
+            Box(bg, 60, 32, 14, 8, 219);
+            using (var after = (Bitmap)bg.Clone())
+            {
+                Stamp(bg, "1379", 48, 24, 24, 145);
+                Stamp(after, "1379", 144, 48, 24);
+                string[] cards = {"1379","3048","1156"};
+                Check(reader.MatchNew(after, small, cards, empty, HeldIconReader.Baseline(bg, small)) == null,
+                      "moved dim glyph over clutter");
+            }
+        }
+        atlas.Dispose();
+        Console.WriteLine("Held icon delta tests passed: " + passed);
+    }
+}

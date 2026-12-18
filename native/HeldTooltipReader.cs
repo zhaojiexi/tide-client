@@ -120,11 +120,12 @@ namespace Tide
                                    cursor.X + unit / 2, cursor.Y + unit / 14));
         }
 
-        internal string Read(Bitmap crop, Size gameSize, Point cursor, string[] pendingIds)
+        // The full heading plus the icon directly under the cursor are evidence
+        // even if we started mid-game or never saw every card in the offer.
+        internal string Read(Bitmap crop, Size gameSize, Point cursor)
         {
             Rectangle area = Area(gameSize, cursor);
-            if (engine == null || icons == null || crop == null || area.IsEmpty || crop.Size != area.Size ||
-                pendingIds == null || pendingIds.Length == 0 || pendingIds.Length > 24) return null;
+            if (engine == null || icons == null || crop == null || area.IsEmpty || crop.Size != area.Size) return null;
             cursor.Offset(-area.X, -area.Y);
             int width = crop.Width, height = crop.Height;
             int[] pixels = new int[width * height];
@@ -139,8 +140,7 @@ namespace Tide
             if (header.IsEmpty) return null;
             string title = Recognize(pixels, width, header);
             string id;
-            if (String.IsNullOrEmpty(title) || !titles.TryGetValue(Key(title), out id) ||
-                id == null || Array.IndexOf(pendingIds, id) < 0) return null;
+            if (String.IsNullOrEmpty(title) || !titles.TryGetValue(Key(title), out id) || id == null) return null;
             return icons.SupportsTitle(crop, gameSize, cursor, id) ? id : null;
         }
 

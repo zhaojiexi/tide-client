@@ -32,14 +32,7 @@ namespace Tide
         }
         internal void Reset() { DiscardOffers(); removed.Clear(); }
         internal bool Blocked(string id) { return removed.Contains(id); }
-        internal bool HasClosed { get { return closed.Count!=0; } }
-        internal string[] TooltipCandidates(string[] held)
-        {
-            if(closed.Count==0 || open!=null)return Empty;
-            held=held??Empty;
-            return closed.Where(group=>!group.Any(id=>held.Contains(id) || Blocked(id)))
-                         .SelectMany(group=>group).Distinct().ToArray();
-        }
+        internal bool OfferOpen { get { return open != null; } }
         internal void Sync(string[] oldHeld, string[] held)
         {
             held = held ?? Empty;

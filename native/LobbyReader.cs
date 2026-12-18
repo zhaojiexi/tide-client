@@ -17,6 +17,8 @@ namespace Tide
     internal sealed class LobbyResult
     {
         internal string Hero;
+        // Preserve row positions even when someone has not picked yet.
+        internal readonly string[] Team = new string[LobbyReader.TeamSize];
         internal string[] Bench = new string[0];
         internal Rectangle[] Slots = new Rectangle[0];
         internal bool Active, Cards;
@@ -26,12 +28,13 @@ namespace Tide
     // capture, credentials or game processes are needed by the classifier.
     internal sealed class LobbyReader
     {
+        internal const int TeamSize = 5;
         private const int Grid = 14, Variants = 4;
         private readonly List<Portrait> portraits = new List<Portrait>();
         private readonly Dictionary<string, string> labels = new Dictionary<string, string>();
         private readonly TextReader text = new TextReader();
         private readonly System.Diagnostics.Stopwatch playerMiss = new System.Diagnostics.Stopwatch();
-        private readonly Cache[] cache = new Cache[11];
+        private readonly Cache[] cache = new Cache[10 + TeamSize];
         private static readonly Point[] samples = MakeSamples();
         private static readonly int[] neighbors = MakeNeighbors();
 
@@ -82,6 +85,7 @@ namespace Tide
         }
 
         private static Rectangle Slot(Size s, int i) { return Box(s, 528 + 88*i, 16, 600 + 88*i, 88); }
+        internal static Rectangle TeamSlot(Size s, int row) { return Box(s, 85, 160 + 120*row, 171, 246 + 120*row); }
         private static Rectangle Local(Rectangle r, Rectangle area) { r.Offset(-area.X, -area.Y); return r; }
 
         // Bit 0 requests the team column, bit 1 the opening cards' caption strip.
@@ -127,22 +131,23 @@ namespace Tide
         internal void ForgetPlayer()
         {
             playerMiss.Reset();
-            cache[10] = null;
+            Array.Clear(cache, 10, TeamSize);
             text.ForgetPlayer();
         }
 
-        internal LobbyResult Read(Bitmap[] crops, Size client,bool checkPlayer=false)
+        internal LobbyResult Read(Bitmap[] crops, Size client,bool checkPlayer=false,bool readTeam=true)
         {
             var result = new LobbyResult();
             if (crops == null || portraits.Count == 0 || client.Width < 640 || client.Height < 360) return result;
             Rectangle[] a = Areas(client);
             var ids = new List<string>();
             var slots = new List<Rectangle>();
-            if (crops.Length > 3 && Fits(crops[2], a[2]) && Fits(crops[3], a[3]) && IsPrompt(new Pixels(crops[2])))
+            bool opening = crops.Length > 3 && Fits(crops[2], a[2]) && Fits(crops[3], a[3]) && IsPrompt(new Pixels(crops[2]));
+            if (crops.Length > 1 && Fits(crops[1],a[1]) && (!opening || checkPlayer || readTeam))
+                ReadTeam(new Pixels(crops[1]),a[1],client,result,readTeam,!opening || checkPlayer);
+            if (opening)
             {
                 ReadCards(new Pixels(crops[3]), a[3], client, ids, slots);
-                if(checkPlayer && Fits(crops[1],a[1]))
-                    result.Hero=MyHero(new Pixels(crops[1]),a[1],client);
                 // A choice is a candidate, never evidence of the selected hero.
                 result.Active = result.Cards = true;
                 result.Bench = ids.ToArray();
@@ -163,9 +168,8 @@ namespace Tide
                     slots.Add(box);
                 }
             }
-            if (crops.Length > 1 && Fits(crops[1], a[1]))
-                result.Hero = MyHero(new Pixels(crops[1]), a[1], client);
-            result.Active = result.Hero != null || ids.Count >= 2 || (marker && ids.Count > 0);
+            int chosen = Array.FindAll(result.Team,id=>id!=null).Length;
+            result.Active = result.Hero != null || ids.Count >= 2 || chosen >= 2 || (marker && ids.Count + chosen > 0);
             if (result.Active)
             {
                 result.Bench = ids.ToArray();
@@ -179,33 +183,38 @@ namespace Tide
             return b != null && r.Width > 0 && r.Height > 0 && b.Width == r.Width && b.Height == r.Height;
         }
 
-        private string MyHero(Pixels p, Rectangle area, Size client)
+        private void ReadTeam(Pixels p, Rectangle area, Size client, LobbyResult result, bool readTeam, bool checkPlayer)
         {
-            int row = -1;
-            for (int i = 0; i < 5; i++)
+            // A teammate's portrait or name must never select the player's hero.
+            // Multiple highlighted rows during a swap are ambiguous.
+            int player = -1;
+            for (int i = 0; i < TeamSize && checkPlayer; i++)
             {
                 Rectangle titleArea = Local(Box(client, 188, 176 + 120*i, 330, 206 + 120*i), area);
                 if (!p.IsText(titleArea, true)) continue;
-                if (row >= 0) return null; // Never guess between highlighted rows.
-                row = i;
+                if (player >= 0) { player = -1; break; }
+                player = i;
             }
-            if (row < 0) return null;
-            // An incomplete fade-in can leave an unrecognized name cached.
-            // Retry only the player's row, without rescanning all bench slots.
-            if (playerMiss.ElapsedMilliseconds >= 2000) ForgetPlayer();
-            Rectangle face = Local(Box(client, 85, 160 + 120*row, 171, 246 + 120*row), area);
-            string icon = Match(p, face, 10);
-            Rectangle tag = Local(Box(client, 188, 176 + 120*row, 330, 206 + 120*row), area);
-            string name = text.Read(p, tag, 2, true);
-            string byName;
-            // A skin can completely replace the standard portrait. Only accept
-            // a whole known title or name. Conflicting evidence stays unknown.
-            string match = icon;
-            if (name.Length >= 2 && labels.TryGetValue(name, out byName) && byName != null)
-                match = icon == null || icon == byName ? byName : null;
-            if (match == null) playerMiss.Start();
-            else playerMiss.Reset();
-            return match;
+            if (player >= 0 && playerMiss.ElapsedMilliseconds >= 2000) ForgetPlayer();
+            for (int row = 0; row < TeamSize; row++)
+            {
+                bool self = row == player;
+                if (!self && !readTeam) continue;
+                string id = Match(p, Local(TeamSlot(client,row),area), 10 + row);
+                Rectangle tag = Local(Box(client, 188, 176 + 120*row, 330, 206 + 120*row), area);
+                // Skins and swap controls can cover a portrait. Read only the
+                // champion caption, never the player name on the line below.
+                if (self || (id == null && p.IsText(tag, false)))
+                {
+                    string byName = CardId(text.Read(p,tag,self ? 2 : 12 + row,self));
+                    if (byName != null) id = id == null || id == byName ? byName : null;
+                }
+                if (readTeam) result.Team[row] = id;
+                if (!self) continue;
+                result.Hero = id;
+                if (id == null) playerMiss.Start();
+                else playerMiss.Reset();
+            }
         }
 
         private string CardId(string name)
@@ -503,9 +512,9 @@ namespace Tide
         private sealed class TextReader
         {
             private readonly OcrEngine engine;
-            // Marker, prompt, player, then three captions per pass (scaled, native, repeated).
-            private readonly Cache[] prior = new Cache[12];
-            internal void ForgetPlayer() { prior[2]=null; }
+            // Marker, prompt, player, three sets of opening captions, team rows.
+            private readonly Cache[] prior = new Cache[12 + TeamSize];
+            internal void ForgetPlayer() { prior[2]=null; Array.Clear(prior,12,TeamSize); }
 
             internal TextReader()
             {
@@ -526,8 +535,9 @@ namespace Tide
                     }
                 Cache hit = prior[index];
                 if (hit != null && hit.Signature == h) return hit.Id;
-                bool repeat = index >= 9;
-                int scale = index >= 6 && !repeat ? 1 : Math.Max(1, Math.Min(4, (int)Math.Round((index < 3 ? 80.0 : 135.0) / r.Height)));
+                bool repeat = index >= 9 && index < 12;
+                double target = index < 3 || index >= 12 ? 80.0 : 135.0;
+                int scale = index >= 6 && index < 9 ? 1 : Math.Max(1, Math.Min(4, (int)Math.Round(target / r.Height)));
                 int width = r.Width*scale;
                 int w = (width*(repeat ? 2 : 1)+27) & ~3, height = r.Height*scale+24;
                 byte[] image = new byte[w*height];
@@ -559,7 +569,7 @@ namespace Tide
                             var done = new TaskCompletionSource<bool>();
                             var operation = engine.RecognizeAsync(bitmap);
                             operation.Completed = (op, status) => done.TrySetResult(true);
-                            if (!done.Task.Wait(1600)) { operation.Cancel(); return ""; }
+                            if (!done.Task.Wait(index >= 12 ? 200 : 1600)) { operation.Cancel(); return ""; }
                             value = Clean(operation.GetResults().Text);
                         }
                     }

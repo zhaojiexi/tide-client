@@ -28,9 +28,10 @@ $stats = $assembly.GetType('Tide.OverlayData').GetConstructors($instance)[0].Inv
 $scaleFor = $layout.GetMethod('Scale',$static)
 $cornerFor = $layout.GetMethod('Corner',$static)
 $buttonFor = $layout.GetMethod('RescanAt',$static,$null,[type[]]@([Drawing.Size],[single],[bool]),$null)
+$mainFor = $layout.GetMethod('MainAt',$static)
 $boundsFor = $layout.GetMethod('PanelBounds',$static)
 $actionFor = $layout.GetMethod('ActionFor',$static)
-if (-not ($buttonFor -and $boundsFor -and $actionFor)) {
+if (-not ($buttonFor -and $mainFor -and $boundsFor -and $actionFor)) {
     throw 'Build the client with lobby overlay support before running this test.'
 }
 
@@ -64,9 +65,11 @@ foreach ($size in @([Drawing.Size]::new(720,480),[Drawing.Size]::new(1280,720),
     $corner = $cornerFor.Invoke($null,@($size,$scale))
     foreach ($waiting in @($false,$true)) {
         $button = $buttonFor.Invoke($null,@($size,$scale,$waiting))
+        $main = $mainFor.Invoke($null,@($size,$scale,$waiting))
         $side = [int][Math]::Ceiling(50*$scale)
         $hot = [Drawing.Rectangle]::new($corner,[Drawing.Size]::new($side,$side))
         Assert-TideOverlay (!$hot.IntersectsWith($button)) 'hovering the dock must not put the button under the pointer'
+        Assert-TideOverlay (!$hot.IntersectsWith($main) -and !$button.IntersectsWith($main)) "main button overlaps another control at $size waiting=$waiting"
         $bodyHeight=if($waiting){96}else{579}
         $lobbyHeight=if($waiting){96}else{585}
         $panel = $boundsFor.Invoke($null,@($size,$scale,$waiting,$bodyHeight))
@@ -74,6 +77,7 @@ foreach ($size in @([Drawing.Size]::new(720,480),[Drawing.Size]::new(1280,720),
         Assert-TideOverlay ($screen.Contains($lobbyPanel) -and $lobbyPanel.Contains($button)) "lobby control off screen at $size"
         Assert-TideOverlay ($screen.Contains($panel) -and $panel.Contains($corner)) "panel off screen at $size waiting=$waiting"
         Assert-TideOverlay ($panel.Contains($button) -and $button.Width -gt 0 -and $button.Height -gt 0) "button outside panel at $size waiting=$waiting"
+        Assert-TideOverlay ($panel.Contains($main) -and $button.Size.Equals($main.Size)) "main button outside panel or wrong size at $size waiting=$waiting"
     }
 }
 Write-Output 'PASS waiting and full panel hit areas at five resolutions'
@@ -87,6 +91,29 @@ $panelScaleFor = $layout.GetMethod('PanelScale',$static)
 $heightFor = $artType.GetMethod('PanelHeight',$instance)
 $maxHeight = 0
 try {
+    $teamSlot = $assembly.GetType('Tide.LobbyReader').GetMethod('TeamSlot',$static)
+    $atSlot = $layout.GetMethod('AtSlot',$static)
+    $teamBadge = $artType.GetMethod('TeamBadge',$instance)
+    foreach ($size in @([Drawing.Size]::new(720,480),[Drawing.Size]::new(1067,600),
+                        [Drawing.Size]::new(1280,720),[Drawing.Size]::new(1366,768),
+                        [Drawing.Size]::new(1920,1080),[Drawing.Size]::new(3440,1440),
+                        [Drawing.Size]::new(3840,2160))) {
+        $screen = [Drawing.Rectangle]::new([Drawing.Point]::Empty,$size)
+        $bottom = 0
+        $badge = $teamBadge.Invoke($art,@('157',$size))
+        try {
+            for ($row=0; $row -lt 5; $row++) {
+                $face = $teamSlot.Invoke($null,@($size,$row))
+                $point = $atSlot.Invoke($null,@($face,$size,$badge.Size,$false))
+                $tag = [Drawing.Rectangle]::new($point,$badge.Size)
+                Assert-TideOverlay ($screen.Contains($tag) -and $tag.Top -ge $face.Bottom -and $bottom -le $face.Top) "team label overlaps portrait or leaves screen at $size row $row"
+                Assert-TideOverlay ($tag.Left -ge $face.Left -and $tag.Right -le $face.Right) "team label overlaps spell or name at $size row $row"
+                $bottom = $tag.Bottom
+            }
+        } finally { $badge.Dispose() }
+    }
+    Write-Output 'PASS five team labels clear neighboring portraits at seven resolutions'
+
     $options.held = [string[]]@('3081','2','3','4','5','6')
     foreach ($id in $heroes.Keys) {
         $records = $heroes[$id]['destinyItems']
@@ -107,7 +134,8 @@ try {
         $scale = $panelScaleFor.Invoke($null,@($size,$maxHeight))
         $bounds = $boundsFor.Invoke($null,@($size,$scale,$false,$maxHeight))
         $button = $buttonFor.Invoke($null,@($size,$scale,$false))
-        Assert-TideOverlay ($screen.Contains($bounds) -and $bounds.Contains($button)) "six-held destiny panel at $size"
+        $main = $mainFor.Invoke($null,@($size,$scale,$false))
+        Assert-TideOverlay ($screen.Contains($bounds) -and $bounds.Contains($button) -and $bounds.Contains($main)) "six-held destiny panel at $size"
     }
     Write-Output "PASS destiny items for $($heroes.Count) heroes and full panel fit at five resolutions"
 } finally {
@@ -155,6 +183,13 @@ function Test-TidePreview([string]$Mode,[bool]$Cards) {
             Assert-TideOverlay ($page.GetValue($form) -eq 1) 'card rescan disabled'
         }
         Assert-TideOverlay (!$form.Visible) 'preview must remain hidden'
+        if (!$lobby -and !$Cards) {
+            $main = $mainFor.Invoke($null,@($size,$scale,$false))
+            Send-TidePreviewMouse $form OnMouseDown ($main.X+5) ($main.Y+5) Right
+            Assert-TideOverlay (!$form.IsDisposed) 'main button ignores right click'
+            Send-TidePreviewMouse $form OnMouseDown ($main.X+5) ($main.Y+5) Left
+            Assert-TideOverlay $form.IsDisposed 'main button closes the preview with card labels off'
+        }
         Write-Output "PASS $Mode preview with cards=$Cards"
     } finally { $form.Dispose() }
 }

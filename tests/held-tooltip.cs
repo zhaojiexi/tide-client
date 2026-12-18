@@ -77,33 +77,34 @@ class HeldTooltipTest
         {
             size=new Size(h*16/9,h);
             cursor=new Point(size.Width/3,h*9/10);
-            var pending=new[]{"3081","1029"};
             using(var b=Draw(size,cursor,"命运之武器","3081",0,true))
             {
-                Check(reader.Read(b,size,cursor,pending)=="3081","matching glyph with exact tooltip at "+h+"p");
-                Check(reader.Read(b,size,cursor,new[]{"1029"})==null,"must be in pending group");
+                Check(reader.Read(b,size,cursor)=="3081","no offer history, exact title and glyph at "+h+"p");
             }
+            using(var b=Draw(size,cursor,"未知符文","3081",0,true))
+                Check(reader.Read(b,size,cursor)==null,"unknown full heading");
             using(var b=Draw(size,cursor,"虚幻武器","3081",0,true))
-                Check(reader.Read(b,size,cursor,pending)==null,"conflicting icon or body mention");
+                Check(reader.Read(b,size,cursor)==null,"conflicting icon or body mention");
             using(var b=Draw(size,cursor,"命运之武器",null,0,true))
-                Check(reader.Read(b,size,cursor,pending)==null,"missing icon");
+                Check(reader.Read(b,size,cursor)==null,"missing icon");
             using(var b=Draw(size,cursor,"命运之武器","3081",h/24,true))
-                Check(reader.Read(b,size,cursor,pending)==null,"neighbor icon");
+                Check(reader.Read(b,size,cursor)==null,"neighbor icon");
             using(var b=Draw(size,cursor,"命运之武器","3081",0,false))
-                Check(reader.Read(b,size,cursor,pending)==null,"missing tooltip border");
+                Check(reader.Read(b,size,cursor)==null,"missing tooltip border");
             using(var b=Draw(size,cursor,"命运之武器效果","3081",0,true))
-                Check(reader.Read(b,size,cursor,pending)==null,"never match part of a line");
+                Check(reader.Read(b,size,cursor)==null,"never match part of a line");
             Console.WriteLine("PASS {0}p tooltip title and cursor glyph checks",h);
         }
         size=new Size(1920,1080);
         cursor=new Point(640,972);
         using(var b=Draw(size,cursor,"不动如山","1018",0,true))
         {
-            Check(reader.Read(b,size,cursor,new[]{"1018","1149"})=="1149","shared icon, exact title wins");
-            Check(reader.Read(b,size,cursor,new[]{"1018"})==null,"shared icon, unrelated title");
+            Check(reader.Read(b,size,cursor)=="1149","shared icon, exact title wins");
+            var unrelated=new HeldTooltipReader(new Dictionary<string,string>{{"1018","巨像的勇气"}},icons);
+            Check(unrelated.Read(b,size,cursor)==null,"shared icon alone cannot select a different title");
             names.Add("other","不动 如山");
             var ambiguous=new HeldTooltipReader(names,icons);
-            Check(ambiguous.Read(b,size,cursor,new[]{"1149"})==null,"duplicate title remains unknown");
+            Check(ambiguous.Read(b,size,cursor)==null,"duplicate title remains unknown");
         }
         atlas.Dispose();
         Console.WriteLine("Held tooltip checks passed: "+passed);

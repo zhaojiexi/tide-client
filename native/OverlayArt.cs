@@ -234,12 +234,29 @@ namespace Tide
                 Text(g,"重新识别",25,0,62,27,13,Mint,true,1);
             });
         }
+        internal static Bitmap MainTile(float scale)
+        {
+            return Tile(94,27,scale,g=>{
+                Box(g,1,1,92,25,6,Color.FromArgb(19,56,61),Color.FromArgb(54,127,124));
+                Text(g,"打开主界面",0,0,94,27,13,Mint,true,1);
+            });
+        }
         internal Bitmap Bench(string hero,bool big,float scale)
+        {
+            return WinRate(hero,big?134:80,big?42:36,big?26:24,scale);
+        }
+        internal Bitmap TeamBadge(string hero,Size client)
+        {
+            // The 86px portrait leaves 34px before the next row at 1080p.
+            float scale=Math.Min(2f,Math.Min(client.Width/1920f,client.Height/1080f));
+            return WinRate(hero,84,30,24,scale);
+        }
+        private Bitmap WinRate(string hero,int width,int height,int fontSize,float scale)
         {
             var h=Data.Hero(hero);
             // Draw digits on the final pixel grid, even for small lobby windows.
-            int w=(int)Math.Round((big?134:80)*scale), ht=(int)Math.Round((big?42:36)*scale);
-            int pixels=(int)Math.Round((big?26:24)*scale);
+            int w=(int)Math.Round(width*scale), ht=(int)Math.Round(height*scale);
+            int pixels=(int)Math.Round(fontSize*scale);
             return Tile(w,ht,1,g=>{
                 Box(g,1,1,w-2,ht-2,Math.Min(6,ht/4),Color.FromArgb(9,18,29),Color.FromArgb(117,162,180));
                 if(h==null)return;
@@ -318,7 +335,7 @@ namespace Tide
             if(h==null) return Tile(WaitingWidth,WaitingHeight,scale,g=>{
                 Box(g,1,1,WaitingWidth-2,WaitingHeight-2,11,Color.FromArgb(242,14,22,33),Border);
                 Text(g,heroFeedback??"等待确认本局英雄",14,11,280,28,16,Gold,true);
-                Text(g,lobby?"选好英雄后点击右侧按钮":"也可在主窗口手动锁定英雄",14,51,184,27,13,Gray);
+                if(lobby)Text(g,"选好英雄后点击右侧按钮",14,51,184,27,13,Gray);
             });
             int height=PanelHeight(hero,opt,lobby);
             return Tile(Width,height,scale,g=>{
@@ -392,9 +409,9 @@ namespace Tide
                     var held=(opt.held??new string[0]).Take(6).ToArray();
                     Text(g,"本局已拿符文",14,509,104,24,13,White,true);
                     Text(g,held.Length+" / 6",115,509,50,24,12,Mint,true);
-                    string note=!Data.IconsCurrent || !opt.cards || !opt.enabled?"主窗口手动添加":
-                        held.Length==0?"待确认 · 可手动添加":"主窗口可补记或移除";
-                    Text(g,note,158,509,190,24,11,Gray,false,2);
+                    string note=!Data.IconsCurrent || !opt.cards || !opt.enabled?"可手动补记":
+                        held.Length==6?"已记满":"悬停图标可补记";
+                    Text(g,note,158,509,89,24,11,Gray,false,2);
                     for(int i=0;i<held.Length;i++){
                         int tx=15+(i%2)*170,ty=535+(i/2)*26;
                         Icon(g,"augments",held[i],tx,ty,21);

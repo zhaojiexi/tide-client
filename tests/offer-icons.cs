@@ -36,7 +36,7 @@ class OfferIcons
         }
         return img;
     }
-    static Bitmap Titles(Size size,string[] ids)
+    static Bitmap Titles(Size size,string[] ids,int offset=0,bool tags=false)
     {
         var rect=CardReader.Band(size);
         var img=new Bitmap(rect.Width,rect.Height);
@@ -46,11 +46,68 @@ class OfferIcons
         using(var fmt=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center}){
             g.Clear(Color.FromArgb(38,39,52));
             g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
-            for(int i=0;i<ids.Length;i++)
-                if(!String.IsNullOrEmpty(ids[i]))
-                    g.DrawString(names[ids[i]],font,Brushes.Ivory,centers[i].X-rect.X,(float)(size.Height*.41-rect.Y),fmt);
+            for(int i=0;i<ids.Length;i++){
+                if(String.IsNullOrEmpty(ids[i]))continue;
+                float x=centers[i].X-rect.X, y=(float)(size.Height*.41-rect.Y)+offset;
+                g.DrawString(names[ids[i]],font,Brushes.Ivory,x,y,fmt);
+                if(tags && i<2){
+                    float w=size.Height*.032f;
+                    g.FillRectangle(Brushes.Ivory,x-w/2,y+size.Height*.018f,w,size.Height*.013f);
+                    if(i==0)g.FillRectangle(Brushes.Ivory,x+w*.65f,y+size.Height*.018f,w,size.Height*.013f);
+                }
+            }
         }
         return img;
+    }
+    static void TaggedTitles(string root,Size size)
+    {
+        var cards=new[]{"3071","1151","3263"};
+        int reads=0;
+        var probe=new CardReader(names,(sheet,count,timeout)=>{
+            Check(count==3,"Wrong number of tagged titles");
+            for(int i=0;i<2;i++){
+                int start=(i*112+90)*464;
+                Check(sheet.Skip(start).Take(8*464).All(b=>b==255),"Category tags leaked into title OCR");
+            }
+            reads++;
+            return cards.Select(id=>names[id]).ToArray();
+        });
+        using(var strip=Icons(size,cards)){
+            foreach(int sign in new[]{0,1,-1}){
+                int offset=sign*(int)(size.Height*.018);
+                using(var band=Titles(size,cards,offset,true)){
+                    probe.ForgetOffer();
+                    int before=reads;
+                    var ids=probe.VerifyIcons(strip,size,probe.Read(band,size),root);
+                    Check(ids.SequenceEqual(cards),"Missed a tagged offer at offset "+offset);
+                    Check(probe.Read(band,size).SequenceEqual(ids) && reads==before+1,"Unstable tagged offer");
+                }
+            }
+        }
+        Console.WriteLine("PASS {0}p shifted titles and category tags",size.Height);
+    }
+
+    static void SmallTitleRetry(string root)
+    {
+        var size=new Size(1280,720);
+        var cards=new[]{"3071","1151","3263"};
+        using(var band=Titles(size,cards,0,true))
+        using(var empty=Icons(size,new[]{"","",""}))
+        using(var conflict=Icons(size,new[]{"","3132",""})){
+            var retry=names["1151"];
+            var probe=new CardReader(names,(sheet,count,timeout)=>count==1 ? new[]{retry} :
+                new[]{names["3071"],"面包和奶醯",names["3263"]});
+            Check(probe.VerifyIcons(empty,size,probe.Read(band,size),root).SequenceEqual(cards),
+                  "An exact enlarged reading should corroborate the first near-match");
+            probe.ForgetOffer();
+            Check(probe.VerifyIcons(conflict,size,probe.Read(band,size),root)[1]=="",
+                  "A conflicting glyph must still veto a second reading");
+            probe.ForgetOffer();
+            retry=names["1103"];
+            Check(probe.VerifyIcons(empty,size,probe.Read(band,size),root)[1]=="",
+                  "A different exact title must not validate a near-match");
+        }
+        Console.WriteLine("PASS 720p exact retry, contradictory text and icon veto");
     }
     // Deliberately suppress one line of the batch OCR. This exercises the
     // original title pixels and atlas even on PCs with another OCR version.
@@ -246,8 +303,10 @@ class OfferIcons
         // 大腕 and 王冠之重 have distinctive outlines. 命运之武器 shares
         // its central symbol with multiple cards in the bundled atlas.
         string[] ids={"3018","3132","3081"};
+        SmallTitleRetry(root);
         foreach(int height in new[]{720,1080,1440}){
             var size=new Size(height*16/9,height);
+            TaggedTitles(root,size);
             RerollChecks(root,size);
             var sw=Stopwatch.StartNew();
             using(var strip=Icons(size,ids)){

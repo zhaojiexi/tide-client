@@ -1,8 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.IO;
 using System.Linq;
+using System.Web.Script.Serialization;
 using Tide;
 using Windows.Globalization;
 using Windows.Media.Ocr;
@@ -55,24 +59,87 @@ class LobbyCards
         finally { foreach (var crop in crops) if (crop!=null) crop.Dispose(); }
     }
 
+    static void CheckTeam(LobbyReader reader, Bitmap column, Size size, string test, string hero, params string[] expected)
+    {
+        var crops=new Bitmap[]{null,column};
+        var result=reader.Read(crops,size);
+        bool active=hero!=null || expected.Count(id=>id!=null)>=2;
+        if (result.Active!=active || result.Cards || result.Bench.Length!=0 ||
+            result.Hero!=hero || !result.Team.SequenceEqual(expected))
+            throw new Exception(test+": expected ["+String.Join(",",expected)+"] read ["+String.Join(",",result.Team)+"] hero="+result.Hero);
+        var hidden=reader.Read(crops,size,readTeam:false);
+        if (hidden.Hero!=hero || hidden.Team.Any(id=>id!=null))
+            throw new Exception(test+": disabling labels changed the player or retained team labels");
+        Console.WriteLine("PASS {0} [{1}] hero={2}",test,String.Join(",",result.Team),result.Hero);
+    }
+
+    static void TeamChecks(LobbyReader reader, string root, string screenshot)
+    {
+        var size=new Size(1280,720);
+        var area=LobbyReader.Areas(size)[1];
+        var index=new JavaScriptSerializer().Deserialize<Dictionary<string,int>>(
+            File.ReadAllText(Path.Combine(root,"assets","overlay.json")));
+        using (var atlas=new Bitmap(Path.Combine(root,"assets","overlay.png")))
+        using (var column=new Bitmap(area.Width,area.Height))
+        {
+            // Reuse the reader across swaps and empty rows. A teammate is never
+            // the local player solely because their portrait is recognizable.
+            foreach (var ids in new[]{new[]{"157","18","41","163","235"},
+                                      new[]{"235",null,"41",null,"157"},new string[5]})
+            {
+                using (var g=Graphics.FromImage(column))
+                {
+                    g.Clear(Color.FromArgb(23,21,31));
+                    g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+                    for (int i=0; i<ids.Length; i++)
+                    {
+                        if (ids[i]==null) continue;
+                        var face=LobbyReader.TeamSlot(size,i);
+                        face.Offset(-area.X,-area.Y);
+                        int k=index["heroes/"+ids[i]];
+                        g.DrawImage(atlas,face,k%24*52+1,k/24*52+1,50,50,GraphicsUnit.Pixel);
+                    }
+                }
+                CheckTeam(reader,column,size,"team slots",null,ids);
+                if (ids[1]!=null)
+                {
+                    // Highlight the second name as the player, independently of OCR.
+                    using (var g=Graphics.FromImage(column))
+                    using (var font=new Font("Microsoft YaHei",14,FontStyle.Bold,GraphicsUnit.Pixel))
+                        g.DrawString("麦林炮手",font,Brushes.Gold,125-area.X,197-area.Y);
+                    CheckTeam(reader,column,size,"highlighted player",ids[1],ids);
+                }
+            }
+        }
+        if (screenshot==null) return;
+        // The local 501x556 crop's client origin is at (+15,-10).
+        area.Offset(15,-10);
+        using (var saved=new Bitmap(screenshot))
+        using (var column=saved.Clone(area,PixelFormat.Format32bppArgb))
+            CheckTeam(reader,column,size,"team screenshot","54","86","41","111","54","166");
+    }
+
     [MTAThread]
     static int Main(string[] args)
     {
         try
         {
+            var reader = new LobbyReader(args[0]);
+            TeamChecks(reader,args[0],args.Length>2 ? args[2] : null);
+            bool checkCards=args.Length>1 && args[1]!="-";
             if (!OcrEngine.IsLanguageSupported(new Language("zh-CN")))
             {
                 Console.WriteLine("Windows zh-CN OCR unavailable; lobby card checks skipped.");
-                return args.Length>1 ? 1 : 0;
+                return checkCards ? 1 : 0;
             }
-            var reader = new LobbyReader(args[0]);
             using (var two = Scene("岩雀","麦林炮手"))
                 Check(reader,two,"two cards",2,"163","18");
             using (var three = Scene("涤魂圣枪","麦林炮手","岩雀"))
                 Check(reader,three,"three cards",3,"235","18","163");
             using (var unknown = Scene("涤魂圣枪","麦林炮手","未知"))
                 Check(reader,unknown,"unknown third card",3,"235","18");
-            if (args.Length>1)
+            if (checkCards)
                 using (var saved = new Bitmap(args[1]))
                     Check(reader,saved,"local screenshot",3,"235","18","163");
             return 0;

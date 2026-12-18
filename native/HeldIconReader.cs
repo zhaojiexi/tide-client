@@ -191,7 +191,7 @@ namespace Tide
             return norm<=1e-7 || (cov>0 && cov*cov>norm*(previous ? .065 : .18));
         }
 
-        private static double Correlation(byte[] img, int offset, int width, int size, float[] model, int minimum = 30)
+        private static double Correlation(byte[] img, int offset, int width, int size, float[] model, int minimum = 30, byte[] subtract = null)
         {
             int sum = 0, power = 0;
             double product = 0;
@@ -199,6 +199,7 @@ namespace Tide
                 for (int x = 0; x < size; ++x, ++i)
                 {
                     int value = img[offset + x];
+                    if (subtract != null) value = Math.Max(0, value - subtract[offset + x]);
                     sum += value;
                     power += value * value;
                     product += value * model[i];
@@ -256,10 +257,36 @@ namespace Tide
             internal bool Multiple;
         }
 
+        private static bool Separate(int a, int b, int width, int size)
+        {
+            return Math.Abs(a % width - b % width) > size / 3 || Math.Abs(a / width - b / width) > size / 3;
+        }
+
+        // A solid HUD bar can weakly resemble a small glyph. Exclude it only
+        // if the entire patch is unchanged, two-tone and has a filled rectangle.
+        private static bool StaticPanel(byte[] before, byte[] after, int start, int width, int size, byte foreground)
+        {
+            byte background = before[start];
+            int left = size, right = -1, top = size, bottom = -1, count = 0;
+            for (int y = 0; y < size; ++y)
+                for (int x = 0; x < size; ++x)
+                {
+                    int pos = start + y * width + x;
+                    if (before[pos] != after[pos]) return false;
+                    if (before[pos] == background) continue;
+                    if (before[pos] != foreground) return false;
+                    left = Math.Min(left, x); right = Math.Max(right, x);
+                    top = Math.Min(top, y); bottom = y;
+                    ++count;
+                }
+            return count > 0 && count == (right - left + 1) * (bottom - top + 1);
+        }
+
         // Relax the old-frame test deliberately: dimming, moving or slightly
         // resizing a glyph already on screen must not turn it into a new pick.
-        private static Hit Find(Icon icon, byte[] pixels, int width, int height, int basis, bool old, ref int budget)
+        private static Hit Find(Icon icon, byte[] pixels, int width, int height, int basis, ref int budget, byte[] current = null)
         {
+            bool old = current != null;
             int[] points = new int[width * height / 3];
             int n = 0, light = old ? 84 : 144, stroke = old ? 68 : 112;
             for (int i = 0; i < width * height; ++i)
@@ -280,19 +307,28 @@ namespace Tide
                 for (int i = 0; i < n; ++i)
                 {
                     int start = points[i] - p[0];
-                    if (start < 0 || start > last || pixels[start] > 110 ||
+                    if (start < 0 || start > last || start % width > width - size ||
                         pixels[start + p[1]] < stroke || pixels[start + p[2]] < stroke ||
                         pixels[start + p[3]] < stroke || pixels[start + p[4]] < stroke ||
-                        pixels[start + size - 1] > 110 || start % width > width - size) continue;
+                        (old ? Math.Min(pixels[start], pixels[start + size - 1]) :
+                               Math.Max(pixels[start], pixels[start + size - 1])) > 110) continue;
                     // Reject broad uniformly illuminated regions before the full comparison.
                     if (pixels[points[i]] - Math.Min(pixels[start],pixels[start + size - 1]) < (old ? 26 : 55)) continue;
                     if (!Plausible(pixels,start,width,size,model,old)) continue;
                     if (--budget <= 0) return null;
                     double score = Correlation(pixels, start, width, size, model, old ? 11 : 30);
-                    if (old && score >= .74) { hit.Score = score; return hit; }
+                    // A dim glyph behind HUD clutter can have a weak old-frame
+                    // match. Veto a move if the same shape also faded there.
+                    if (old && score >= .50 && score < .74 &&
+                        (--budget <= 0 || Correlation(pixels, start, width, size, model, 11, current) >= .45))
+                        return null;
+                    if (old && score >= .74)
+                    {
+                        if (score < .86 && StaticPanel(pixels, current, start, width, size, pixels[points[i]])) continue;
+                        hit.Score = score; return hit;
+                    }
                     if (score >= .86 && hit.Score >= .86 &&
-                        (Math.Abs(start % width - hit.Origin % width) > size / 3 ||
-                         Math.Abs(start / width - hit.Origin / width) > size / 3)) hit.Multiple = true;
+                        Separate(start, hit.Origin, width, size)) hit.Multiple = true;
                     if (score > hit.Score)
                     {
                         hit.Score = score; hit.Origin = start; hit.Size = size; hit.Model = model;
@@ -317,8 +353,7 @@ namespace Tide
             {
                 Icon icon;
                 if (String.IsNullOrEmpty(id) || !icons.TryGetValue(id, out icon) || !icon.BrightStrokes) return null;
-                foreach (Icon other in choices.Values)
-                    if (Dot(other.Feature, icon.Feature) >= .80) return null;
+                if (choices.ContainsKey(id)) return null;
                 choices.Add(id, icon);
             }
             byte[] after = Gray(crop, scale, width, height);
@@ -328,10 +363,26 @@ namespace Tide
             // Small glyphs generate more near matches on busy HUDs. Keep this
             // bounded, and run only after an offer closes.
             int budget = 16000;
+            // Estimate the opacity of bright strokes over the previous HUD.
+            // A stationary background behind a translucent icon then cancels out.
+            byte[] delta = new byte[length];
+            bool changed = false;
+            for (int i = 0; i < length; ++i)
+            {
+                if (after[i] <= before[i]) continue;
+                delta[i] = (byte)((after[i] - before[i]) * 255 / (255 - before[i]));
+                changed = true;
+            }
+            if (!changed) return null;
             foreach (var item in choices)
             {
-                Hit hit = Find(item.Value, after, width, height, basis, false, ref budget);
+                Hit hit = Find(item.Value, after, width, height, basis, ref budget);
                 if (hit == null || hit.Multiple) return null;
+                Hit added = Find(item.Value, delta, width, height, basis, ref budget);
+                if (added == null || added.Multiple) return null;
+                if (hit.Score >= .86 && added.Score >= .86 &&
+                    Separate(hit.Origin, added.Origin, width, added.Size)) return null;
+                if (added.Score > hit.Score) hit = added;
                 if (hit.Score < .86) continue;
                 if (winner != null || hit.Score < .945) return null;
                 winner = hit;
@@ -339,13 +390,16 @@ namespace Tide
             }
             if (winner == null) return null;
             Icon selected = choices[found];
+            // Two unselected cards may share a glyph. Only the selected one must stand apart.
+            foreach (Icon other in choices.Values)
+                if (other != selected && Dot(other.Feature, selected.Feature) >= .80) return null;
             foreach (string id in held ?? new string[0])
             {
                 Icon prior;
                 if (String.IsNullOrEmpty(id) || !icons.TryGetValue(id, out prior) ||
                     Dot(selected.Feature, prior.Feature) >= .80) return null;
             }
-            Hit previous = Find(selected, before, width, height, basis, true, ref budget);
+            Hit previous = Find(selected, before, width, height, basis, ref budget, after);
             if (previous == null || previous.Score >= .74) return null;
             // Require new, bright strokes over a previously quiet patch. This
             // also vetoes a darkened version of the same icon at the same spot.
@@ -381,7 +435,7 @@ namespace Tide
             using (var vicinity = crop.Clone(box, PixelFormat.Format32bppArgb))
                 gray = Gray(vicinity, scale, width, height);
             int budget = 2000;
-            Hit hit = Find(icon, gray, width, height, gameSize.Height / scale, false, ref budget);
+            Hit hit = Find(icon, gray, width, height, gameSize.Height / scale, ref budget);
             if (hit == null || hit.Multiple || hit.Score < .88) return false;
             var glyph = new Rectangle(box.X + hit.Origin % width * scale, box.Y + hit.Origin / width * scale,
                                       hit.Size * scale, hit.Size * scale);
@@ -422,7 +476,7 @@ namespace Tide
             string found = null;
             foreach (var item in choices)
             {
-                Hit hit = Find(item.Value, image, width, height, basis, false, ref budget);
+                Hit hit = Find(item.Value, image, width, height, basis, ref budget);
                 if (hit == null || hit.Multiple) return null;
                 if (hit.Score < .86) continue;
                 if (found != null || hit.Score < .95 ||

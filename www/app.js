@@ -551,8 +551,8 @@ function receiveHeld(info) {
   toast('本局已拿 · '+added.map(id=>aug(id).name).join('、'));
 }
 function showOverlay() {
-  const previews = [['lobby','lobby','预览备战席'],['cards','cards','预览三选一'],['panel','overlay','预览悬停小窗']];
-  const options = [['bench','备战席'],['cards','三选一卡牌'],['panel','悬停小窗']];
+  const previews = [['lobby','lobby','预览选人界面'],['cards','cards','预览三选一'],['panel','overlay','预览悬停小窗']];
+  const options = [['bench','队伍和备战席'],['cards','三选一卡牌'],['panel','悬停小窗']];
   openModal('局内浮窗',`<div class="overlay-settings scroll">
     <div class="preview-actions">${previews.map(([value,glyph,label])=>
       `<button ${action('preview',value)}>${icon(glyph,23)}${label}</button>`).join('')}</div>
