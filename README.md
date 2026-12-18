@@ -18,7 +18,7 @@
 
 1. 在 `VERSION` 写入三段版本号，例如 `0.1.2`，保存文件。
 2. 双击 `build.cmd`。编译器使用 Windows 的 .NET Framework 4.8，WebView2 SDK 已放在 `vendor` 中，编译可以离线进行。
-3. 成功后窗口显示版本号和 EXE 路径。按 1 启动客户端，按 2 打开所在文件夹，按 3 退出。失败时会显示原因并保存 `bin\build.log`。平时直接打开 `bin\潮汐海斗.exe` 即可，无需反复构建。
+3. 构建成功后会自动打开客户端并关闭命令窗口。失败时窗口保留错误信息，日志位于 `bin\build.log`。平时可以直接打开 `bin\潮汐海斗.exe`。本地构建无需发布密钥或 GitHub 登录。
 
 制作新版时，先关闭正在运行的同路径 EXE。运行 `bin\潮汐海斗.exe --smoke-test` 可在独立的 `smoke-profile` 目录生成启动日志和截图。正式版设置和缓存保存在 `%LOCALAPPDATA%\TideMayhem`。
 

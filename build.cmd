@@ -14,14 +14,12 @@ echo 构建成功  潮汐海斗 v%TIDE_VERSION%
 echo 程序位置  "%~dp0bin\潮汐海斗.exe"
 echo.
 if defined TIDE_BUILD_BATCH exit /b 0
-choice /c 123 /n /m "[1] 启动客户端  [2] 打开程序文件夹  [3] 退出  "
-if errorlevel 3 exit /b 0
-if errorlevel 2 goto folder
-if errorlevel 1 start "" "%~dp0bin\潮汐海斗.exe"
-exit /b 0
-:folder
-start "" explorer.exe /select,"%~dp0bin\潮汐海斗.exe"
-exit /b 0
+if not "%~1"=="" exit /b 0
+start "" /D "%~dp0bin" "%~dp0bin\潮汐海斗.exe"
+if not errorlevel 1 exit /b 0
+echo 程序已生成，但启动失败。请打开 bin 文件夹中的潮汐海斗.exe。
+pause
+exit /b 1
 :failed
 echo.
 echo 构建失败。请检查目录写入权限，并确认已关闭 bin 里的旧程序。
