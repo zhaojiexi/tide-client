@@ -17,7 +17,8 @@ namespace Tide
     // This channel is independent of the user-configurable statistics repository.
     internal static class ReleaseUpdater
     {
-        internal const string Releases = "https://github.com/zhaojiexi/tide-client/releases";
+        internal const string Project = "https://github.com/zhaojiexi/tide-client";
+        internal const string Releases = Project + "/releases";
         private const string FileName = "TideMayhem-win-x64.exe";
         private const int MaxMetadata = 8192;
         private const int MaxPackage = 64 * 1024 * 1024;

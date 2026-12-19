@@ -72,6 +72,10 @@ def check(browser):
         assert sent("client-install") == 0
 
     start()
+    project = page.get_by_role("link", name="打开潮汐海斗 GitHub 项目")
+    expect(project).to_have_attribute("href", "https://github.com/zhaojiexi/tide-client")
+    project.click()
+    assert sent("project-home") == 1
     emit("client", status="checking")
     available()
     expect(dialog).to_be_visible()

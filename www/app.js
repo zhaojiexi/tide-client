@@ -3,6 +3,7 @@
 const root = document.querySelector('#app');
 const modal = document.querySelector('#modal');
 const bridge = window.chrome?.webview;
+const projectUrl = 'https://github.com/zhaojiexi/tide-client';
 const state = {
   page: 'rank', hero: localStorage.getItem('hero') || '157',
   rarity: 'all', query: '', sort: 'win', descending: true, candidates: [], held: [],
@@ -111,6 +112,7 @@ function topBar() {
     <button id="client-badge" class="client-badge" ${action('client-review')} hidden>${icon('download',15)}<span></span></button>
     <button id="overlay-launch" class="overlay-launch" aria-haspopup="dialog" ${action('overlay')}>${icon('overlay',17)}局内浮窗<i ${overlay.enabled?'':'hidden'}></i></button>
     <button class="data-status" ${action('settings')}><i></i>${escapeText(data.patch)}<span>·</span>全分段</button>
+    <a class="project-link" href="${projectUrl}" target="_blank" rel="noopener noreferrer" aria-label="打开潮汐海斗 GitHub 项目" ${action('project-home')}>GitHub${icon('right',13)}</a>
     ${iconBtn('settings','settings','数据与设置')}</div></header>`;
 }
 const beijingClock = new Intl.DateTimeFormat('zh-CN', {
@@ -703,6 +705,12 @@ document.addEventListener('click', event=>{
   let keep=true;
   switch (key) {
     case 'close': modal.close();return;
+    case 'project-home':
+      if (bridge) {
+        event.preventDefault();
+        bridge.postMessage('project-home');
+      }
+      return;
     case 'page': state.page=v;keep=false;break;
     case 'settings': showSettings();return;
     case 'client-check': checkClient('manual');return;

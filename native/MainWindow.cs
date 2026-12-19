@@ -434,6 +434,19 @@ namespace Tide
             try { request = args.TryGetWebMessageAsString(); }
             catch (ArgumentException) { return; }
             if (string.IsNullOrEmpty(request)) return;
+            if (request == "project-home")
+            {
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo {
+                        FileName = ReleaseUpdater.Project, UseShellExecute = true });
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    MessageBox.Show(this, "无法打开默认浏览器。项目地址为 " + ReleaseUpdater.Project, Program.Title);
+                }
+                return;
+            }
             if (request=="startup-query" || request=="startup-on" || request=="startup-off")
             { StartupRequest(request);return; }
             if (request.StartsWith("client-", StringComparison.Ordinal)) { await ClientRequest(request); return; }

@@ -46,6 +46,8 @@ nav button.active:after { content:"";position:absolute; inset:auto 0 -1px 0; hei
 .overlay-launch:hover { background:#1b4546; color:var(--light); }
 .overlay-launch i { width:6px; height:6px; border-radius:50%; background:var(--accent); box-shadow:0 0 7px #53e3cd80; }
 .top>.icon-btn .icon { width:20px; height:20px; }
+.project-link { display:inline-flex; align-items:center; gap:3px; flex:none; color:var(--muted); font-size:13px; text-decoration:none; }
+.project-link:hover { color:var(--accent); }
 main.wrap { height:calc(100dvh - 67px); display:flex; flex-direction:column; padding-top:20px; padding-bottom:22px; }
 .banner {
   background:linear-gradient(90deg,#09172bd9,#0c244181 36%,transparent 64%),url("../assets/sky.png") no-repeat center 50%/cover;
