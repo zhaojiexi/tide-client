@@ -72,6 +72,9 @@ def check(browser):
         assert sent("client-install") == 0
 
     start()
+    tip = page.locator("#display-mode-tip")
+    expect(tip).to_be_visible()
+    expect(tip).to_contain_text("Esc → 视频 → 窗口模式 → 无边框")
     project = page.get_by_role("link", name="打开潮汐海斗 GitHub 项目")
     expect(project).to_have_attribute("href", "https://github.com/zhaojiexi/tide-client")
     project.click()

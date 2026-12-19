@@ -110,7 +110,7 @@ function topBar() {
     <nav>${links.map(([id,glyph,name])=>`<button class="${state.page===id?'active':''}" ${action('page',id)}>${icon(glyph)}${name}</button>`).join('')}</nav>
     <div class="spacer"></div>
     <button id="client-badge" class="client-badge" ${action('client-review')} hidden>${icon('download',15)}<span></span></button>
-    <button id="overlay-launch" class="overlay-launch" aria-haspopup="dialog" ${action('overlay')}>${icon('overlay',17)}局内浮窗<i ${overlay.enabled?'':'hidden'}></i></button>
+    <button id="overlay-launch" class="overlay-launch" aria-haspopup="dialog" aria-describedby="display-mode-tip" ${action('overlay')}>${icon('overlay',17)}局内浮窗<i ${overlay.enabled?'':'hidden'}></i></button>
     <button class="data-status" ${action('settings')}><i></i>${escapeText(data.patch)}<span>·</span>全分段</button>
     <a class="project-link" href="${projectUrl}" target="_blank" rel="noopener noreferrer" aria-label="打开潮汐海斗 GitHub 项目" ${action('project-home')}>GitHub${icon('right',13)}</a>
     ${iconBtn('settings','settings','数据与设置')}</div></header>`;
@@ -318,7 +318,12 @@ function render(preserve=false) {
   const content = state.page==='build' ? builds() : `${sessionBar()}<div class="columns-main ${ranking?'':'for-pairs'}">
     ${ranking?`${rankPanel()}<aside class="scroll right-panel">${comparePanel()}${destinySection(true)}${pairsPanel(true)}</aside>`:
      `${pairsPanel(false)}${pairGuide()}`}</div>`;
-  root.innerHTML = `${topBar()}<main class="wrap">${banner()}${dataBar()}${content}</main>`;
+  root.innerHTML = `${topBar()}<main class="wrap">${banner()}
+    <p id="display-mode-tip" class="display-mode-tip">
+      ${icon('info',17)}<strong>局内卡牌识别建议使用「无边框」</strong>
+      <span>进游戏后按 Esc → 视频 → 窗口模式 → 无边框</span>
+    </p>
+    ${dataBar()}${content}</main>`;
   syncClientControls();
   updateMessage();
   sendOverlay();
