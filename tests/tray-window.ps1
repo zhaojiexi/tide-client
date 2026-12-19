@@ -122,34 +122,9 @@ public static class TideTrayTest
                 Step("initial show");
                 form.Show();
                 Application.DoEvents();
-                Check(tray.Visible && tray.Icon != null && menu.Items.Count == 3, "Tray setup");
-                var capture = (ToolStripMenuItem)menu.Items[1];
-                Check(!capture.Checked && capture.Text.Contains("F7"), "Screenshot key must be opt-in");
-                Step("F7 opt-in and single-press handling");
-                var appHome = (string)type.Assembly.GetType("Tide.Program").GetField("AppHome", Static).GetValue(null);
-                var marker = Path.Combine(appHome, "screenshot-f7.enabled");
-                Directory.CreateDirectory(appHome);
-                try {
-                    capture.PerformClick();
-                    Check(capture.Checked && File.Exists(marker), "Enable F7");
-                    capture.PerformClick();
-                    Check(!capture.Checked && !File.Exists(marker), "Disable F7");
-                } finally {
-                    if (File.Exists(marker)) File.Delete(marker);
-                    Directory.Delete(appHome, false);
-                }
-                var pressType = type.Assembly.GetType("Tide.F7Press", true);
-                var key = Activator.CreateInstance(pressType, true);
-                Action<bool> focus = value => pressType.GetMethod("Focus", Instance).Invoke(key, new object[]{value});
-                Func<bool,bool> poll = value => (bool)pressType.GetMethod("Poll", Instance).Invoke(key, new object[]{value});
-                Func<bool> signal = () => (bool)pressType.GetMethod("Signal", Instance).Invoke(key,null);
-                focus(true);
-                Check(!poll(true) && !signal() && !poll(false), "Ignore F7 held on focus return");
-                Check(poll(true) && !poll(true) && !signal() && !poll(false), "F7 fallback de-duplicates message");
-                Check(signal() && !poll(true) && !signal() && !poll(false), "Message de-duplicates fallback");
-                Check(signal() && !poll(false) && signal(), "Quick taps delivered between polls");
-                focus(false);
-                Check(poll(true) && !poll(false) && poll(true), "Repeated F7 without a message");
+                Check(tray.Visible && tray.Icon != null, "Tray setup");
+                Check(menu.Items.Count == 2 && menu.Items[0].Text == "\u6253\u5f00" + tray.Text
+                    && menu.Items[1].Text == "\u9000\u51fa" + tray.Text, "Tray must contain only Open and Exit");
                 var wndProc = type.GetMethod("WndProc", Instance);
                 var reopen = (Action)Delegate.CreateDelegate(typeof(Action), form, type.GetMethod("Reopen", Instance));
                 Action<bool> hide = keyboard => {
@@ -214,7 +189,7 @@ public static class TideTrayTest
 
                 Step("exit from hidden state");
                 hide(false);
-                menu.Items[2].PerformClick();
+                menu.Items[1].PerformClick();
                 WaitFor(() => form.IsDisposed && trayDisposed && !tray.Visible && menu.IsDisposed
                     && stopping.IsCancellationRequested, "Exit did not release the hidden form and tray");
             } finally {

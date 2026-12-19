@@ -124,13 +124,14 @@ namespace Tide
             return new Point(Math.Max(0,Math.Min(size.Width-tile.Width,anchor.X-tile.Width/2)),
                 Math.Min(size.Height-tile.Height,(int)(size.Height*.70)));
         }
-        internal static Rectangle RescanAt(Size size,float scale,bool waiting)
+        internal static Rectangle RescanAt(Size size,float scale,bool waiting,bool lobby)
         {
-            return ButtonAt(size,scale,waiting,waiting?200:254,waiting?52:383);
+            if(waiting)return ButtonAt(size,scale,true,200,52);
+            return lobby?ButtonAt(size,scale,false,254,383):ButtonAt(size,scale,false,154,OverlayArt.GameToolsY);
         }
         internal static Rectangle MainAt(Size size,float scale,bool waiting)
         {
-            return ButtonAt(size,scale,waiting,waiting?14:254,waiting?52:508);
+            return ButtonAt(size,scale,waiting,waiting?14:254,waiting?52:OverlayArt.GameToolsY);
         }
         private static Rectangle ButtonAt(Size size,float scale,bool waiting,int x,int y)
         {
@@ -218,7 +219,7 @@ namespace Tide
         {
             if(!open || LabelLayout.ActionFor(page==0,Waiting,opt)==RescanAction.None)return false;
             Size area=new Size(ClientSize.Width,ClientSize.Height-54);
-            return LabelLayout.RescanAt(area,PreviewScale(area,PreviewHeight,page==0),Waiting).Contains(at.X,at.Y-54);
+            return LabelLayout.RescanAt(area,PreviewScale(area,PreviewHeight,page==0),Waiting,page==0).Contains(at.X,at.Y-54);
         }
         protected override void OnMouseDown(MouseEventArgs e)
         {
@@ -357,7 +358,7 @@ namespace Tide
             using(var tile=expanded?art.Panel(showHero,opt,s,mode==0,message):art.Dock(showHero,s,message))
                 g.DrawImageUnscaled(tile,expanded?LabelLayout.PanelAt(size,s,tile.Width):LabelLayout.DockAt(size,s,tile.Width));
             if(expanded && LabelLayout.ActionFor(mode==0,waiting,opt)!=RescanAction.None)
-                using(var button=OverlayArt.RescanTile(s))g.DrawImageUnscaled(button,LabelLayout.RescanAt(size,s,waiting).Location);
+                using(var button=OverlayArt.RescanTile(s))g.DrawImageUnscaled(button,LabelLayout.RescanAt(size,s,waiting,mode==0).Location);
             if(expanded && mode!=0)
                 using(var button=OverlayArt.MainTile(s))g.DrawImageUnscaled(button,LabelLayout.MainAt(size,s,waiting).Location);
             g.Restore(saved);

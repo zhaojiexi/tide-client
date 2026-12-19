@@ -16,7 +16,6 @@ namespace Tide
         private const string StartPage = "https://tide.local/www/index.html";
         private readonly WebView2 browser = new WebView2();
         private readonly NotifyIcon tray;
-        private readonly ScreenshotHotkey screenshots;
         private readonly CancellationTokenSource stopping = new CancellationTokenSource();
         private readonly JavaScriptSerializer json = new JavaScriptSerializer();
         private Statistics stats;
@@ -27,7 +26,7 @@ namespace Tide
         private int optionsRevision;
         private OverlayOptions overlayOptions = new OverlayOptions { hero = "157", opacity = 1, held = new string[0], candidates = new string[0] };
         private bool busy;
-        private bool clientBusy, checkedOnLaunch;
+        private bool clientBusy;
         private ReleaseUpdater.Package offered;
         private bool testing;
         private readonly string startupMarker=Path.Combine(Program.AppHome,Program.SmokeTest
@@ -62,11 +61,8 @@ namespace Tide
             {
                 var menu = new ContextMenuStrip();
                 menu.Items.Add("打开" + Program.Title, null, (s, e) => BeginInvoke(new Action(RestoreWindow)));
-                var capture = new ToolStripMenuItem("F7 游戏截图（保存并复制）");
-                menu.Items.Add(capture);
                 menu.Items.Add("退出" + Program.Title, null, (s, e) => Close());
                 tray = new NotifyIcon { Text = Program.Title, Icon = Icon, ContextMenuStrip = menu };
-                screenshots = new ScreenshotHotkey(this, tray, capture);
                 tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) RestoreWindow(); };
                 tray.MouseDoubleClick += (s, e) => { if (e.Button == MouseButtons.Left) RestoreWindow(); };
                 tray.Visible = true;
@@ -77,7 +73,6 @@ namespace Tide
             Activated += NotifyClientVisibility;
             FormClosed += delegate {
                 stopping.Cancel();
-                if (screenshots != null) screenshots.Dispose();
                 if (tray != null)
                 {
                     tray.Visible = false;
@@ -91,7 +86,13 @@ namespace Tide
 
         protected override void WndProc(ref Message message)
         {
-            if (screenshots != null && screenshots.HandleMessage(message)) return;
+            // WebView timers may pause during sleep. Re-evaluate the saved
+            // deadlines on resume or when Windows adjusts the wall clock.
+            const int WM_POWERBROADCAST = 0x0218, PBT_APMRESUMEAUTOMATIC = 0x12, WM_TIMECHANGE = 0x001E;
+            if ((message.Msg == WM_TIMECHANGE || (message.Msg == WM_POWERBROADCAST &&
+                message.WParam.ToInt64() == PBT_APMRESUMEAUTOMATIC)) &&
+                !stopping.IsCancellationRequested && browser.CoreWebView2 != null && IsPage(browser.CoreWebView2.Source))
+                browser.CoreWebView2.PostWebMessageAsJson("{\"type\":\"clock-changed\"}");
             // Handle the title-bar X / Alt+F4 only. Close() for the tray's Exit
             // command, updates and fatal errors must still terminate the process.
             const int WM_SYSCOMMAND = 0x0112, SC_CLOSE = 0xF060;
@@ -301,7 +302,7 @@ namespace Tide
 
         private void NotifyClientVisibility(object sender, EventArgs args)
         {
-            if (offered == null || stopping.IsCancellationRequested || Disposing || IsDisposed) return;
+            if (stopping.IsCancellationRequested || Disposing || IsDisposed) return;
             bool visible = CanShowClientPrompt();
             if (visible == clientWindowVisible || browser.CoreWebView2 == null || !IsPage(browser.CoreWebView2.Source)) return;
             clientWindowVisible = visible;
@@ -323,10 +324,13 @@ namespace Tide
             if (clientBusy) return;
             if (Program.SmokeTest) { ClientStatus("current","离线预览，未联网检查客户端。");return; }
             bool install = request == "client-install";
-            if (request == "client-check-auto")
+            if (request == "client-restore")
             {
-                if (checkedOnLaunch) return;
-                checkedOnLaunch = true;
+                // A recent check can have an outstanding, signed update even
+                // after the process exits. This path never contacts a server.
+                offered = ReleaseUpdater.CachedOffer();
+                if (offered != null) ClientStatus("available", "有新版本可用。");
+                return;
             }
             clientBusy = true;
             try

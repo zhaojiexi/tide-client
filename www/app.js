@@ -19,6 +19,8 @@ let promptedVersion = '';
 let clientWindowVisible = true;
 const startupOption = { enabled:false, available:false, pending:false, message:'' };
 let startupCheckHandled = false;
+const checkInterval = 6 * 60 * 60 * 1000;
+let checkTimer;
 const overlay = { enabled:!!bridge && localStorage.getItem('overlayEnabled')!=='false', bench:true, panel:true, cards:true, opacity:1, manual:false };
 let overlayStatus = overlay.enabled?'等待英雄联盟窗口进入前台':'实战识别已关闭';
 let inSession = false;
@@ -128,7 +130,7 @@ function dataBar() {
   return `<section class="data-bar" aria-label="统计数据更新">
     <div class="data-times">${dataTimes()}</div>
     <div class="data-feedback"><span id="home-status" role="status"></span><span class="last-checked" title="北京时间"></span></div>
-    <label class="checkline"><input type="checkbox" id="home-auto-update" ${state.autoUpdate?'checked':''}>启动时检查数据更新</label>
+    <label class="checkline"><input type="checkbox" id="home-auto-update" ${state.autoUpdate?'checked':''}>每 6 小时检查数据更新</label>
     <button class="outline data-check" ${action('update')}>${icon('refresh',15)}<span>检查数据更新</span></button>
   </section>`;
 }
@@ -386,7 +388,7 @@ function showSettings() {
         <p id="client-status" role="status"></p>
         <button class="link" id="client-review" ${action('client-review')} hidden>查看更新${icon('right',14)}</button>
       </div>
-      <label class="checkline"><input type="checkbox" id="auto-client-update" ${state.autoClientUpdate?'checked':''}>启动时检查客户端更新</label>
+      <label class="checkline"><input type="checkbox" id="auto-client-update" ${state.autoClientUpdate?'checked':''}>每 6 小时检查客户端更新</label>
       <label class="checkline"><input type="checkbox" id="startup-option" disabled>开机自动启动</label>
       <p id="startup-status" role="status"></p>
     </div>
@@ -395,7 +397,7 @@ function showSettings() {
       <button id="check" class="outline data-check" ${action('update')}>${icon('refresh',14)}<span>检查数据更新</span></button>
     </div>
     <p id="status-text" role="status"></p>
-    <label class="checkline"><input type="checkbox" id="auto-update" ${state.autoUpdate?'checked':''}>启动时检查数据更新</label>
+    <label class="checkline"><input type="checkbox" id="auto-update" ${state.autoUpdate?'checked':''}>每 6 小时检查数据更新</label>
     <label class="source-label" for="source">数据仓库地址</label>
     <div class="source-control"><input id="source" type="url" spellcheck="false" autocomplete="off" value="${escapeText(settings.source)}" placeholder="https://github.com/zhaojiexi/tide-data">
       <button class="primary" ${action('save-source')}>保存</button></div>
@@ -490,13 +492,41 @@ function showClientUpdate() {
   </div>`,'client-dialog');
   syncClientControls();
 }
+// Count attempts, including failed and manual requests, separately from the
+// last successful data check shown in the UI. Honor older profiles on upgrade.
+function remainingTime(channel) {
+  const saved = channel==='data'
+    ? localStorage.getItem('lastDataAttempt:'+settings.source) ?? localStorage.getItem('lastDataCheck:'+settings.source)
+    : localStorage.getItem('lastClientAttempt');
+  const last = Number(saved);
+  const elapsed = Date.now() - last;
+  return last>0 && elapsed>=0 && elapsed<checkInterval ? checkInterval-elapsed : 0;
+}
+function scheduleChecks() {
+  clearTimeout(checkTimer);
+  if (!bridge || !startupCheckHandled) return;
+  // Busy channels reschedule when they finish. Only the next deadline needs a timer.
+  let delay = Infinity;
+  if (state.autoUpdate && settings.source && !dataBusy()) {
+    const wait = remainingTime('data');
+    if (wait) delay = wait;
+    else askUpdate();
+  }
+  if (state.autoClientUpdate && !clientBusy() && !modal.matches('.client-dialog[open]')) {
+    const wait = remainingTime('client');
+    if (wait) delay = Math.min(delay,wait);
+    else checkClient('auto');
+  }
+  if (Number.isFinite(delay)) checkTimer = setTimeout(scheduleChecks,delay);
+}
 function checkClient(source) {
   if (!bridge || clientBusy()) return;
-  promptOnUpdate = source==='startup' || source==='reopen';
+  promptOnUpdate = source==='auto';
+  localStorage.setItem('lastClientAttempt',String(Date.now()));
   client.status = 'checking';
   client.message = '正在检查客户端更新…';
   syncClientControls();
-  bridge.postMessage(source==='startup' ? 'client-check-auto' : 'client-check');
+  bridge.postMessage(source==='auto' ? 'client-check-auto' : 'client-check');
 }
 function receiveClient(info) {
   if (!['checking','available','current','error','downloading','installing'].includes(info.status)) return;
@@ -509,6 +539,7 @@ function receiveClient(info) {
   if (info.status!=='checking' && (info.status!=='available' || !client.latest || !state.autoClientUpdate)) promptOnUpdate=false;
   syncClientControls();
   showPendingUpdate();
+  scheduleChecks();
   if (wasInstalling && info.status==='error' && !modal.open) toast(client.message || '客户端更新失败，请在设置中重试');
 }
 function sendOverlay() {
@@ -580,7 +611,7 @@ function showOverlay() {
     <div class="overlay-controls">
       <label class="overlay-toggle"><strong>实战识别</strong><small>下次启动沿用此设置</small>
         <input type="checkbox" role="switch" aria-label="实战识别" data-overlay="enabled" ${overlay.enabled?'checked':''} ${bridge?'':'disabled'}></label>
-      <p>点「重新识别」可重读英雄或候选卡，漏记时可悬停底部符文图标核对。自动识别只处理前台游戏的局部画面，不保存截图。托盘右键可单独开启 F7 截图，按下后保存到「图片 → 潮汐海斗」并复制。</p>
+      <p>点「重新识别」可重读英雄或候选卡，漏记时可悬停底部符文图标核对。自动识别只处理前台游戏的局部画面，不保存截图。</p>
       <div class="overlay-options">${options.map(([key,label])=>
         `<label class="checkline"><input type="checkbox" data-overlay="${key}" ${overlay[key]?'checked':''}>${label}</label>`).join('')}</div>
     </div>
@@ -660,6 +691,7 @@ function askUpdate() {
     return;
   }
   settings.status='checking';
+  localStorage.setItem('lastDataAttempt:'+settings.source,String(Date.now()));
   liveMessage='正在检查统计数据…';
   updateMessage();
   bridge.postMessage('update');
@@ -772,8 +804,12 @@ document.addEventListener('click', event=>{
   if (modal.open) modal.close();
   render(keep);
 });
-modal.addEventListener('close',showPendingUpdate);
-document.addEventListener('visibilitychange',showPendingUpdate);
+function resumeChecks() {
+  showPendingUpdate();
+  scheduleChecks();
+}
+modal.addEventListener('close',resumeChecks);
+document.addEventListener('visibilitychange',()=>{ if (!document.hidden) resumeChecks(); });
 modal.addEventListener('click',e=>{
   if(e.target!==modal) return;
   const box=modal.getBoundingClientRect();
@@ -793,6 +829,7 @@ document.addEventListener('input',event=>{
     state.autoUpdate=event.target.checked;
     localStorage.setItem('autoUpdate',String(state.autoUpdate));
     updateMessage();
+    scheduleChecks();
   }
   if (id==='startup-option' && startupOption.available && !startupOption.pending) {
     requestStartupOption(event.target.checked?'on':'off');
@@ -801,6 +838,7 @@ document.addEventListener('input',event=>{
     state.autoClientUpdate=event.target.checked;
     if (!state.autoClientUpdate) promptOnUpdate=false;
     localStorage.setItem('autoClientUpdate',String(state.autoClientUpdate));
+    scheduleChecks();
   }
   const key=event.target.dataset.overlay;
   if (['enabled','bench','panel','cards'].includes(key)) {
@@ -838,15 +876,11 @@ async function startup() {
     const info=event.data;
     if (info?.type==='client-visibility') {
       clientWindowVisible=info.visible===true;
-      showPendingUpdate();
+      if (clientWindowVisible) resumeChecks();
       return;
     }
-    if (info?.type==='reopen') {
-      if (data && startupCheckHandled) {
-        if (state.autoUpdate && settings.source) askUpdate();
-        if (state.autoClientUpdate && client.status!=='available') checkClient('reopen');
-        showPendingUpdate();
-      }
+    if (info?.type==='reopen' || info?.type==='clock-changed') {
+      resumeChecks();
       return;
     }
     if (info?.type==='client') return receiveClient(info);
@@ -872,6 +906,7 @@ async function startup() {
         settings.status='error';
         liveMessage='新统计读取失败，继续使用当前数据。';
         updateMessage();
+        scheduleChecks();
         return;
       }
       settings.status=info.status;
@@ -884,9 +919,14 @@ async function startup() {
     updateMessage();
     if (info.status==='ready' && !startupCheckHandled) {
       startupCheckHandled = true;
-      if (state.autoClientUpdate) checkClient('startup');
+      if (state.autoClientUpdate && remainingTime('client')) {
+        promptOnUpdate = true;
+        bridge.postMessage('client-restore');
+      }
     }
-    if ((info.status==='ready'&&state.autoUpdate || info.status==='saved')&&settings.source) askUpdate();
+    // Saving a source is a user-initiated request, like the manual Check button.
+    if (info.status==='saved' && settings.source) askUpdate();
+    scheduleChecks();
   });
   await loadStats();
   if (!bridge) return;

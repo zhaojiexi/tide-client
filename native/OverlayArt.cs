@@ -156,6 +156,30 @@ namespace Tide
             return Rows(hero,"boots").Where(row=>Count(row[2])>=10000)
                 .OrderByDescending(row=>Rate(row[1])).ThenByDescending(row=>Count(row[2])).Take(4);
         }
+        internal static IEnumerable<object[]> CommonEquipment(Map hero)
+        {
+            return Rows(hero,"items").OrderByDescending(r=>Count(r[2]))
+                .GroupBy(r=>Id(r[0])).Select(group=>group.First());
+        }
+        internal static object[][] TopEquipment(Map hero)
+        {
+            return CommonEquipment(hero).Skip(4).Where(r=>Count(r[2])>=10000)
+                .OrderByDescending(r=>Rate(r[1])).ThenByDescending(r=>Count(r[2])).Take(8).ToArray();
+        }
+        internal static object[][] StarterChoices(Map hero)
+        {
+            // Shopping order does not change a loadout, but duplicate components do.
+            var choices=Rows(hero,"starters")
+                .Where(r=>r.Length==3 && r[0] is object[] && ((object[])r[0]).Length>0 &&
+                    ((object[])r[0]).Length<=6 && r[2] is int && Count(r[2])>0 &&
+                    (r[1] is decimal || r[1] is double || r[1] is int) && Rate(r[1])>=0 && Rate(r[1])<=1)
+                .OrderByDescending(r=>Count(r[2])).ThenByDescending(r=>Rate(r[1]))
+                .GroupBy(r=>String.Join(",",((object[])r[0]).Select(Id).OrderBy(id=>id,StringComparer.Ordinal)))
+                .Select(group=>group.First()).ToArray();
+            var alternate=choices.Skip(1).Where(r=>Count(r[2])>=3000)
+                .OrderByDescending(r=>Rate(r[1])).ThenByDescending(r=>Count(r[2])).Take(1);
+            return choices.Take(1).Concat(alternate).ToArray();
+        }
         private static bool HasRate(object[] row)
         {
             return row!=null && row.Length>=2 && row[1] is int && Count(row[1])>0 &&
@@ -216,13 +240,14 @@ namespace Tide
         private static readonly Color Border = Color.FromArgb(92,120,149);
         internal const int Width = 362, Height = 657, WaitingWidth = 308, WaitingHeight = 96;
         internal const int DestinyWidth=264;
+        internal const int GameToolsY=439, GameBaseHeight=GameToolsY+72;
         private int DestinyHeight(string hero) { return 35+27*Math.Max(1,Data.DestinyItems(hero).Length); }
         internal int PanelHeight(string hero,OverlayOptions opt,bool lobby)
         {
             if(hero==null)return WaitingHeight;
             if(lobby)return 585;
             int count=opt.held==null?0:Math.Min(6,opt.held.Length);
-            return 579+26*((count+1)/2)+(count>0 && opt.held.Contains(OverlayData.Destiny)?DestinyHeight(hero)+5:0);
+            return GameBaseHeight+26*((count+1)/2)+(count>0 && opt.held.Contains(OverlayData.Destiny)?DestinyHeight(hero)+5:0);
         }
 
         internal OverlayArt(OverlayData data)
@@ -302,14 +327,6 @@ namespace Tide
                 if (Data.Hero(hero)!=null) Icon(g,"heroes",hero,6,6,38,true);
                 else Text(g,"潮",1,1,48,48,20,Mint,true,1);
                 Box(g,37,37,10,10,5,Mint,Color.FromArgb(13,21,33));
-            });
-        }
-        internal static Bitmap ScreenshotNotice(string message, float scale, bool success)
-        {
-            return Tile(254,38,scale,g=>{
-                Color color=success?Mint:Gold;
-                Box(g,1,1,252,36,9,Color.FromArgb(246,12,26,37),color);
-                Text(g,message,6,0,242,38,15,color,true,1);
             });
         }
         internal static Bitmap RescanTile(float scale)
@@ -463,9 +480,9 @@ namespace Tide
                 y+=27;
             }
         }
-        private void Equipment(Graphics g,int y,string label,IEnumerable<object[]> rows)
+        private void Equipment(Graphics g,int y,string label,IEnumerable<object[]> rows,bool sublabel=false)
         {
-            Text(g,label,14,y,73,27,12,Gray,true);
+            Text(g,label,14,y,73,27,sublabel?11:12,sublabel?Dim:Gray,!sublabel);
             int i=0;
             foreach(var r in rows.Take(4)) {
                 int x=86+i++*67;
@@ -473,6 +490,20 @@ namespace Tide
                 Text(g,OverlayData.Pct(r[1]),x+22,y,44,27,11,White);
             }
             if(i==0) Text(g,"暂无记录",86,y,150,27,12,Dim);
+        }
+        private void StarterRow(Graphics g,int y,string label,object[] row)
+        {
+            Text(g,label,14,y,74,27,12,Gray,true);
+            if(row==null) {
+                Text(g,"暂无其他满 3,000 场的组合",86,y,250,27,12,Dim);
+                return;
+            }
+            var ids=(object[])row[0];
+            int size=Math.Min(22,110/ids.Length-2);
+            int x=87;
+            foreach(var id in ids){ Icon(g,"items",id,x,y+(27-size)/2,size);x+=size+2; }
+            Text(g,OverlayData.Pct(row[1]),197,y,65,27,13,Mint,true,1);
+            Text(g,OverlayData.Short(row[2])+" 场",255,y,91,27,12,Gray,false,2);
         }
         internal Bitmap Panel(string hero,OverlayOptions opt,float scale,bool lobby=false,string heroFeedback=null)
         {
@@ -502,12 +533,14 @@ namespace Tide
                     Text(g,OverlayData.Pct(group[1]),sx+3,80,65,28,13,White);sx+=78;
                 }
                 if(sx==92) Text(g,"本批次暂无记录",92,80,220,28,12,Dim);
-                var items=OverlayData.Rows(h,"items").OrderByDescending(r=>OverlayData.Count(r[2])).ToList();
-                Equipment(g,114,"常出装备",items);
-                Equipment(g,145,"高胜率装备",items.Skip(4).Where(r=>OverlayData.Count(r[2])>=10000).OrderByDescending(r=>OverlayData.Rate(r[1])));
-                Line(g,181);
-                Text(g,"核心三件",14,189,74,26,12,Gray,true);
-                int y=190;
+                Equipment(g,114,"常出装备",OverlayData.CommonEquipment(h));
+                var top=OverlayData.TopEquipment(h);
+                Equipment(g,145,"高胜率装备",top);
+                if(!lobby && top.Length>4) Equipment(g,174,"≥ 1 万场",top.Skip(4),true);
+                int offset=lobby?0:29;
+                Line(g,181+offset);
+                Text(g,"核心三件",14,189+offset,74,26,12,Gray,true);
+                int y=190+offset;
                 foreach(var route in OverlayData.Rows(h,"builds").OrderByDescending(r=>OverlayData.Count(r[2])).Take(3)){
                     int x=88;
                     foreach(var id in (object[])route[0]){ Icon(g,"items",id,x,y,24); if(x<164) Text(g,"›",x+25,y,13,24,14,Dim,false,1); x+=38; }
@@ -515,57 +548,63 @@ namespace Tide
                     Text(g,OverlayData.Short(route[2])+" 场",255,y,91,25,12,Gray,false,2);
                     y+=29;
                 }
-                Equipment(g,280,"高胜率鞋子",OverlayData.TopBoots(h));
-                Text(g,"出门装",14,311,74,27,12,Gray,true);
-                var start=OverlayData.Rows(h,"starters").OrderByDescending(r=>OverlayData.Count(r[2])).FirstOrDefault();
-                if (start!=null){
+                Equipment(g,280+offset,"高胜率鞋子",OverlayData.TopBoots(h));
+                var starters=OverlayData.StarterChoices(h);
+                if(starters.Length==0) {
+                    Text(g,"出门装",14,311+offset,74,27,12,Gray,true);
+                    Text(g,"本批次暂无记录",88,311+offset,180,27,12,Dim);
+                } else if(lobby) {
+                    Text(g,"出门装",14,311,74,27,12,Gray,true);
                     int x=87;
-                    foreach(var id in ((object[])start[0]).Take(6)) {Icon(g,"items",id,x,313,22);x+=25;}
-                    Text(g,OverlayData.Pct(start[1]),x+3,311,66,27,13,White);
-                } else Text(g,"本批次暂无记录",88,311,160,27,12,Dim);
-                Text(g,"技能加点",14,342,74,27,12,Gray,true);
+                    foreach(var id in (object[])starters[0][0]) {Icon(g,"items",id,x,313,22);x+=25;}
+                    Text(g,OverlayData.Pct(starters[0][1]),x+3,311,66,27,13,White);
+                } else {
+                    StarterRow(g,311+offset,"常用出门",starters[0]);
+                    StarterRow(g,340+offset,"备选出门",starters.ElementAtOrDefault(1));
+                }
+                if(!lobby)offset+=29;
+                Text(g,"技能加点",14,342+offset,74,27,12,Gray,true);
                 var skills=OverlayData.Rows(h,"skills").OrderByDescending(r=>OverlayData.Count(r[3])>=1000).ThenByDescending(r=>OverlayData.Rate(r[2])).FirstOrDefault();
                 if(skills!=null) {
-                    Text(g,"主 "+skills[0]+"   ›   副 "+skills[1],86,341,111,27,14,Gold,true);
-                    Text(g,OverlayData.Pct(skills[2]),197,341,65,27,13,Mint,true,1);
-                    Text(g,OverlayData.Short(skills[3])+" 场",255,341,91,27,12,Gray,false,2);
+                    Text(g,"主 "+skills[0]+"   ›   副 "+skills[1],86,341+offset,111,27,14,Gold,true);
+                    Text(g,OverlayData.Pct(skills[2]),197,341+offset,65,27,13,Mint,true,1);
+                    Text(g,OverlayData.Short(skills[3])+" 场",255,341+offset,91,27,12,Gray,false,2);
                 }
-                Line(g,377);
+                Line(g,377+offset);
                 if(lobby){
                     Text(g,"本局英雄",14,385,78,24,13,White,true);
                     Text(g,heroFeedback??(opt.manual?"已手动锁定":"换英雄后可重新识别"),94,385,157,24,12,Gray);
                     Line(g,415);
-                }
-                int offset=lobby?38:0;
-                Text(g,"海克斯胜率",14,385+offset,87,24,13,White,true);
-                Text(g,opt.stage>0?"第 "+opt.stage+" 轮 · 缺失看综合":lobby?"综合 · 全分段":"综合 · 三选一",100,385+offset,146,24,11,Gray);
-                if(!lobby && !opt.cards)Text(g,"选牌标注已关",246,385,102,24,11,Dim,false,2);
-                y=414+offset;
-                foreach(var id in Data.Popular(hero,opt.stage).Take(3)){
-                    bool fallback; var stat=Data.Card(hero,id,opt.stage,out fallback);
-                    Icon(g,"augments",id,15,y,22);
-                    Text(g,Data.Aug(id)+(fallback?" · 综合":""),44,y,157,22,12,White);
-                    Text(g,OverlayData.Pct(stat[0]),197,y,65,22,13,Mint,true,1);
-                    Text(g,OverlayData.Short(stat[1])+" 场",255,y,91,22,12,Gray,false,2);
-                    y+=27;
-                }
-                if(!lobby){
-                    Line(g,504);
+                    Text(g,"海克斯胜率",14,423,87,24,13,White,true);
+                    Text(g,opt.stage>0?"第 "+opt.stage+" 轮 · 缺失看综合":"综合 · 全分段",100,423,146,24,11,Gray);
+                    y=452;
+                    foreach(var id in Data.Popular(hero,opt.stage).Take(3)){
+                        bool fallback; var stat=Data.Card(hero,id,opt.stage,out fallback);
+                        Icon(g,"augments",id,15,y,22);
+                        Text(g,Data.Aug(id)+(fallback?" · 综合":""),44,y,157,22,12,White);
+                        Text(g,OverlayData.Pct(stat[0]),197,y,65,22,13,Mint,true,1);
+                        Text(g,OverlayData.Short(stat[1])+" 场",255,y,91,22,12,Gray,false,2);
+                        y+=27;
+                    }
+                } else {
                     var held=(opt.held??new string[0]).Take(6).ToArray();
-                    Text(g,"本局已拿符文",14,509,104,24,13,White,true);
-                    Text(g,held.Length+" / 6",115,509,50,24,12,Mint,true);
-                    string note=!Data.IconsCurrent || !opt.cards || !opt.enabled?"可手动补记":
-                        held.Length==6?"已记满":"悬停图标可补记";
-                    Text(g,note,158,509,89,24,11,Gray,false,2);
+                    Text(g,"本局已拿符文",14,GameToolsY,88,27,13,White,true);
+                    Text(g,held.Length+" / 6",103,GameToolsY,48,27,12,Mint,true);
+                    if(!opt.cards)Text(g,"选牌标注已关",154,GameToolsY,94,27,11,Dim,false,1);
+                    if(Data.SupplementDay==null) {
+                        string note=!Data.IconsCurrent || !opt.cards || !opt.enabled?"可手动补记":
+                            held.Length==6?"已记满":"悬停图标可补记";
+                        Text(g,note,250,height-35,96,26,11,Gray,false,2);
+                    }
                     for(int i=0;i<held.Length;i++){
-                        int tx=15+(i%2)*170,ty=535+(i/2)*26;
+                        int tx=15+(i%2)*170,ty=GameToolsY+29+(i/2)*26;
                         Icon(g,"augments",held[i],tx,ty,21);
                         Text(g,Data.Aug(held[i]),tx+26,ty,141,21,12,White);
                     }
                     if(held.Contains(OverlayData.Destiny)){
-                        int top=height-40-DestinyHeight(hero);
-                        Line(g,top-3);
-                        DrawDestiny(g,hero,top,Width);
+                        int destinyTop=height-40-DestinyHeight(hero);
+                        Line(g,destinyTop-3);
+                        DrawDestiny(g,hero,destinyTop,Width);
                     }
                 }
                 Line(g,height-40);

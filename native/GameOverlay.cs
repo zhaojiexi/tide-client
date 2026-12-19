@@ -793,7 +793,7 @@ namespace Tide
                 }
                 buttonAction=action;
                 rescanButton.AccessibleName=action==RescanAction.Hero?"重新识别本局英雄":"重新识别当前海克斯卡牌";
-                Point location=LabelLayout.RescanAt(bounds.Size,s,waiting).Location;
+                Point location=LabelLayout.RescanAt(bounds.Size,s,waiting,kind==1).Location;
                 location.Offset(bounds.Location);
                 using(var button=OverlayArt.RescanTile(s))rescanButton.Present(button,location);
             } else {

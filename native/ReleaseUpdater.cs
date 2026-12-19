@@ -139,6 +139,47 @@ namespace Tide
             return verify(fallback, false);
         }
 
+        // Reopening during the check interval may restore an offer without a
+        // network request. Only the original, signed manifest is cached.
+        private static string OfferPath { get { return Path.Combine(Program.AppHome, "client-offer.json"); } }
+
+        internal static Package CachedOffer()
+        {
+            try
+            {
+                var file = new FileInfo(OfferPath);
+                if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0) return null;
+                using (var stream = file.OpenRead())
+                using (var reader = new BinaryReader(stream))
+                {
+                    var age = DateTime.UtcNow - File.GetLastWriteTimeUtc(file.FullName);
+                    if (age < TimeSpan.Zero || age >= TimeSpan.FromHours(6) || stream.Length > MaxMetadata)
+                        return null;
+                    var info = VerifyManifest(reader.ReadBytes((int)stream.Length));
+                    return new Version(info.version) > new Version(Program.Version) ? info : null;
+                }
+            }
+            catch (Exception) { return null; } // An invalid or unavailable cache is a miss.
+        }
+
+        private static void SaveOffer(Package offer)
+        {
+            try
+            {
+                string path = OfferPath;
+                if (offer == null) { Remove(path); return; }
+                string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    Create(temp, offer.Manifest);
+                    if (File.Exists(path)) File.Replace(temp, path, null);
+                    else File.Move(temp, path);
+                }
+                finally { Remove(temp); }
+            }
+            catch (Exception) { } // A cache write must not hide a verified online result.
+        }
+
         internal static async Task<Package> Check(CancellationToken cancel)
         {
             var current = new Version(Program.Version);
@@ -148,7 +189,9 @@ namespace Tide
                     if (mirror && new Version(package.version) < current) throw new InvalidDataException();
                     return package;
                 }, cancel).ConfigureAwait(false);
-            return new Version(info.version) > current ? info : null;
+            var offer = new Version(info.version) > current ? info : null;
+            SaveOffer(offer);
+            return offer;
         }
 
         internal static async Task Install(Package info, CancellationToken cancel)

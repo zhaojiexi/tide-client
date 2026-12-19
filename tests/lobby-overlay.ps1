@@ -27,7 +27,7 @@ $stats = $assembly.GetType('Tide.OverlayData').GetConstructors($instance)[0].Inv
     @([string](Join-Path $root 'data\stats.json')))
 $scaleFor = $layout.GetMethod('Scale',$static)
 $cornerFor = $layout.GetMethod('Corner',$static)
-$buttonFor = $layout.GetMethod('RescanAt',$static,$null,[type[]]@([Drawing.Size],[single],[bool]),$null)
+$buttonFor = $layout.GetMethod('RescanAt',$static)
 $mainFor = $layout.GetMethod('MainAt',$static)
 $boundsFor = $layout.GetMethod('PanelBounds',$static)
 $actionFor = $layout.GetMethod('ActionFor',$static)
@@ -64,17 +64,22 @@ foreach ($size in @([Drawing.Size]::new(720,480),[Drawing.Size]::new(1280,720),
     $scale = [single]$scaleFor.Invoke($null,@($size))
     $corner = $cornerFor.Invoke($null,@($size,$scale))
     foreach ($waiting in @($false,$true)) {
-        $button = $buttonFor.Invoke($null,@($size,$scale,$waiting))
+        $button = $buttonFor.Invoke($null,@($size,$scale,$waiting,$false))
+        $lobbyButton = $buttonFor.Invoke($null,@($size,$scale,$waiting,$true))
         $main = $mainFor.Invoke($null,@($size,$scale,$waiting))
         $side = [int][Math]::Ceiling(50*$scale)
         $hot = [Drawing.Rectangle]::new($corner,[Drawing.Size]::new($side,$side))
         Assert-TideOverlay (!$hot.IntersectsWith($button)) 'hovering the dock must not put the button under the pointer'
         Assert-TideOverlay (!$hot.IntersectsWith($main) -and !$button.IntersectsWith($main)) "main button overlaps another control at $size waiting=$waiting"
-        $bodyHeight=if($waiting){96}else{579}
+        $bodyHeight=if($waiting){96}else{511}
         $lobbyHeight=if($waiting){96}else{585}
         $panel = $boundsFor.Invoke($null,@($size,$scale,$waiting,$bodyHeight))
         $lobbyPanel = $boundsFor.Invoke($null,@($size,$scale,$waiting,$lobbyHeight))
-        Assert-TideOverlay ($screen.Contains($lobbyPanel) -and $lobbyPanel.Contains($button)) "lobby control off screen at $size"
+        Assert-TideOverlay ($screen.Contains($lobbyPanel) -and $lobbyPanel.Contains($lobbyButton)) "lobby control off screen at $size"
+        if (!$waiting) {
+            Assert-TideOverlay ($button.Top -eq $main.Top -and $button.Right -lt $main.Left) "game actions must share one row at $size"
+            Assert-TideOverlay ($lobbyButton.Top -lt $button.Top) "lobby rescan must stay beside the hero row at $size"
+        }
         Assert-TideOverlay ($screen.Contains($panel) -and $panel.Contains($corner)) "panel off screen at $size waiting=$waiting"
         Assert-TideOverlay ($panel.Contains($button) -and $button.Width -gt 0 -and $button.Height -gt 0) "button outside panel at $size waiting=$waiting"
         Assert-TideOverlay ($panel.Contains($main) -and $button.Size.Equals($main.Size)) "main button outside panel or wrong size at $size waiting=$waiting"
@@ -124,7 +129,7 @@ try {
             Assert-TideOverlay (($rows[$i] -join ',') -eq ($sorted[$i] -join ',')) "wrong item, win rate or games for hero $id"
         }
         $height = $heightFor.Invoke($art,@($id,$options,$false))
-        Assert-TideOverlay ($height -eq (657+40+27*[Math]::Max(1,$rows.Length))) "missing or clipped destiny rows for $id"
+        Assert-TideOverlay ($height -eq (511+78+40+27*[Math]::Max(1,$rows.Length))) "missing or clipped destiny rows for $id"
         $maxHeight = [Math]::Max($maxHeight,$height)
     }
     foreach ($size in @([Drawing.Size]::new(720,480),[Drawing.Size]::new(1280,720),
@@ -133,7 +138,7 @@ try {
         $screen = [Drawing.Rectangle]::new([Drawing.Point]::Empty,$size)
         $scale = $panelScaleFor.Invoke($null,@($size,$maxHeight))
         $bounds = $boundsFor.Invoke($null,@($size,$scale,$false,$maxHeight))
-        $button = $buttonFor.Invoke($null,@($size,$scale,$false))
+        $button = $buttonFor.Invoke($null,@($size,$scale,$false,$false))
         $main = $mainFor.Invoke($null,@($size,$scale,$false))
         Assert-TideOverlay ($screen.Contains($bounds) -and $bounds.Contains($button) -and $bounds.Contains($main)) "six-held destiny panel at $size"
     }
@@ -168,7 +173,7 @@ function Test-TidePreview([string]$Mode,[bool]$Cards) {
         }
         Send-TidePreviewMouse $form OnMouseMove ($corner.X+12) ($corner.Y+12) None
         Assert-TideOverlay ($open.GetValue($form)) "hover opens $Mode"
-        $button = $buttonFor.Invoke($null,@($size,$scale,$lobby))
+        $button = $buttonFor.Invoke($null,@($size,$scale,$lobby,$lobby))
         $x = $button.X + [int]($button.Width/2)
         $y = $button.Y + [int]($button.Height/2)
         Send-TidePreviewMouse $form OnMouseMove $x $y None

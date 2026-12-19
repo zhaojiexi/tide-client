@@ -36,6 +36,14 @@ def check(browser):
     page = browser.new_page()
     page.route("**/*", serve)
     page.add_init_script(STUB)
+    page.add_init_script("""
+        const choice = sessionStorage.getItem('testNextAutoUpdate');
+        if (choice !== null) {
+            sessionStorage.removeItem('testNextAutoUpdate');
+            localStorage.setItem('autoClientUpdate', choice);
+            localStorage.removeItem('lastClientAttempt');
+        }
+    """)
     page.set_default_timeout(5000)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -48,7 +56,8 @@ def check(browser):
 
     def start(auto=True):
         if page.url.startswith(BASE):
-            page.evaluate("enabled=>localStorage.setItem('autoClientUpdate',String(enabled))", auto)
+            # Reset on the new document so the old page cannot consume its check.
+            page.evaluate("enabled=>sessionStorage.setItem('testNextAutoUpdate',String(enabled))", auto)
         page.goto(BASE + "www/index.html", wait_until="domcontentloaded")
         expect(page.locator("#ranking-rows")).to_be_attached()
         assert sent("settings") == 1
@@ -126,6 +135,101 @@ def check(browser):
     page.close()
 
 
+def check_schedule(browser):
+    """Drive real app messages and a virtual clock without contacting an update server."""
+    page = browser.new_page()
+    page.set_default_timeout(5000)
+    page.route("**/*", serve)
+    page.add_init_script(STUB)
+    page.clock.install(time="2026-12-19T00:00:00Z")
+    page.clock.pause_at("2026-12-19T00:01:00Z")
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    source = "https://github.com/zhaojiexi/tide-data"
+    hour = 3_600_000
+
+    def emit(kind, **fields):
+        page.evaluate("msg=>notify(msg)", {"type": kind, **fields})
+
+    def start(feed=source):
+        page.goto(BASE + "www/index.html", wait_until="domcontentloaded")
+        expect(page.locator("#ranking-rows")).to_be_attached()
+        emit("status", status="ready", version="0.1.17", source=feed)
+
+    def counts(data, auto, manual=0):
+        actual = page.evaluate("""['update','client-check-auto','client-check']
+            .map(name=>sent.filter(x=>x===name).length)""")
+        assert actual == [data, auto, manual], actual
+
+    def click(selector):
+        page.locator(selector).first.evaluate("el=>el.click()")
+
+    start()
+    counts(1, 1)
+    emit("status", status="current")
+    emit("client", status="current")
+    page.clock.fast_forward(6 * hour - 1)
+    emit("reopen")
+    counts(1, 1)
+    start()  # Same profile, one millisecond before the deadline.
+    counts(0, 0)
+    assert page.evaluate("sent.includes('client-restore')")
+    page.clock.fast_forward(1)
+    counts(1, 1)
+    emit("status", status="error")
+    emit("client", status="error")
+    emit("reopen")
+    emit("clock-changed")
+    counts(1, 1)
+    start()
+    counts(0, 0)
+    emit("client", status="available", latest="0.1.18", visible=True)
+    expect(page.locator("#modal.client-dialog[open]")).to_be_visible()
+    click("#later-client")
+    page.clock.fast_forward(hour)
+    for i in (1, 2):
+        click(".data-bar .data-check")
+        counts(i, 0)
+        emit("status", status="current")
+    page.clock.fast_forward(5 * hour)
+    counts(2, 1)  # A manual statistics check did not delay the client check.
+    emit("client", status="current")
+    click("[data-do=settings]")
+    for i in (1, 2):
+        click("#client-check")
+        counts(2, 1, i)
+        emit("client", status="current")
+    page.clock.fast_forward(hour)
+    counts(3, 1, 2)
+    emit("status", status="current")
+    click("#auto-update")
+    click("#auto-client-update")
+    page.clock.fast_forward(12 * hour)
+    emit("reopen")
+    counts(3, 1, 2)
+    click("#check")
+    click("#client-check")
+    counts(4, 1, 3)
+    emit("status", status="current")
+    emit("client", status="current")
+    click("#auto-update")
+    click("#auto-client-update")
+    counts(4, 1, 3)
+    start("https://github.com/example/new-source")
+    counts(1, 0)
+    start("")
+    counts(0, 0)
+    page.clock.fast_forward(13 * hour)
+    emit("clock-changed")
+    counts(0, 1)  # No burst of missed checks and no offline data request.
+    emit("client", status="current")
+    page.evaluate("localStorage.setItem('lastClientAttempt', String(Date.now()+60000))")
+    start()
+    counts(1, 1)
+    assert not errors, errors
+    page.close()
+
+
 if __name__ == "__main__":
     with sync_playwright() as driver:
         try:
@@ -135,5 +239,7 @@ if __name__ == "__main__":
         try:
             check(browser)
             print("PASS startup update dialog, deferral, opt-out, manual check and explicit install")
+            check_schedule(browser)
+            print("PASS six-hour schedule, restart, failures, separate manual checks and offline mode")
         finally:
             browser.close()
