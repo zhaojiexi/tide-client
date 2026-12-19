@@ -72,6 +72,9 @@ namespace Tide
                 tray.Visible = true;
             }
             Shown += Open;
+            VisibleChanged += NotifyClientVisibility;
+            Resize += NotifyClientVisibility;
+            Activated += NotifyClientVisibility;
             FormClosed += delegate {
                 stopping.Cancel();
                 if (screenshots != null) screenshots.Dispose();
@@ -290,11 +293,27 @@ namespace Tide
             }
         }
 
+        private bool clientWindowVisible;
+        private bool CanShowClientPrompt()
+        {
+            return IsHandleCreated && Visible && WindowState != FormWindowState.Minimized && IsWindowVisible(Handle);
+        }
+
+        private void NotifyClientVisibility(object sender, EventArgs args)
+        {
+            if (offered == null || stopping.IsCancellationRequested || Disposing || IsDisposed) return;
+            bool visible = CanShowClientPrompt();
+            if (visible == clientWindowVisible || browser.CoreWebView2 == null || !IsPage(browser.CoreWebView2.Source)) return;
+            clientWindowVisible = visible;
+            browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(new { type = "client-visibility", visible = visible }));
+        }
+
         private void ClientStatus(string state, string message)
         {
             if (stopping.IsCancellationRequested) return;
+            clientWindowVisible = CanShowClientPrompt();
             var payload = new { type = "client", version = Program.Version, latest = offered == null ? "" : offered.version,
-                                status = state, message = message };
+                                status = state, message = message, visible = clientWindowVisible };
             browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(payload));
             Program.SmokeLog("client=" + state + " " + message);
         }
@@ -362,6 +381,7 @@ namespace Tide
             BringToFront();
             Activate();
             SetForegroundWindow(Handle);
+            NotifyClientVisibility(this, EventArgs.Empty);
         }
 
         internal void Reopen()
@@ -547,10 +567,12 @@ namespace Tide
                     search.value='厄运小姐'; search.dispatchEvent(new Event('input',{bubbles:true}));
                     action('hero','21');
                     result.search=get('h1').innerText==='厄运小姐';
-                    action('stage','2');
-                    result.round=!!get('#ranking-rows .row .rate') && !!get('[data-do=stage][aria-pressed=true]');
+                    const topAugment=get('#ranking-rows [data-do=detail]').dataset.value;
+                    result.overall=!get('[data-do=stage]') && get('.session h2').innerText.includes('综合胜率') &&
+                        get('#ranking-rows .row .rate b').innerText===pct(hero().augments[topAugment][0][0]);
                     click('#ranking-rows [data-do=detail]');
-                    result.single=document.querySelectorAll('.round-detail').length===5;
+                    result.single=document.querySelectorAll('.round-detail').length===5 &&
+                        get('.round-detail.highlight span').innerText==='综合';
                     click('#modal [data-do=close]');
                     action('page','pairs'); result.pairs=!!get('.pairs .pair');
                     action('page','build'); result.build=!!get('.build-row') && !!get('.equipment .item-row');

@@ -4,7 +4,7 @@ const root = document.querySelector('#app');
 const modal = document.querySelector('#modal');
 const bridge = window.chrome?.webview;
 const state = {
-  page: 'rank', hero: localStorage.getItem('hero') || '157', stage: 0,
+  page: 'rank', hero: localStorage.getItem('hero') || '157',
   rarity: 'all', query: '', sort: 'win', descending: true, candidates: [], held: [],
   minimum: Number(localStorage.getItem('minimum') ?? 200),
   favorites: JSON.parse(localStorage.getItem('favorites') || '[]'),
@@ -14,6 +14,9 @@ const state = {
 };
 const settings = { version: '…', source: '', status: bridge?'starting':'ready' };
 const client = { status:'idle', latest:'', message:'' };
+let promptOnUpdate = false;
+let promptedVersion = '';
+let clientWindowVisible = true;
 const startupOption = { enabled:false, available:false, pending:false, message:'' };
 let startupCheckHandled = false;
 const overlay = { enabled:!!bridge && localStorage.getItem('overlayEnabled')!=='false', bench:true, panel:true, cards:true, opacity:1, manual:false };
@@ -24,7 +27,7 @@ let gameRevision = 0;
 let reloadPending = false;
 let lastOffer = [];
 const labels = { all:'全部', prismatic:'棱彩', gold:'金色', silver:'银色' };
-const rounds = ['综合','第一轮','第二轮','第三轮','第四轮'];
+const detailRounds = ['综合','第一轮','第二轮','第三轮','第四轮'];
 const destinyId = '3081';
 let data;
 let pickerMode = '';
@@ -141,18 +144,16 @@ function banner() {
 }
 function sessionBar() {
   return `<div class="session">
-    ${state.page==='rank' ? `<strong>选取轮次</strong>${segment('stage',Object.entries(rounds),state.stage)}` : ''}
+    ${state.page==='rank' ? `<h2>${icon('rank')}综合胜率</h2>` : ''}
     <div class="held"><strong>已拿符文</strong>${state.held.map(id=>`<button class="held-icon" ${action('unhold',id)} title="移除${augName(id)}">${emblem(id)}${icon('close',12)}</button>`).join('')}
     ${state.held.length<6 ? `<button class="add-held" ${action('pick','held')} aria-label="添加已拿符文">${icon('plus',15)}${state.held.length?'':'添加'}</button>` : ''}</div>
     <button class="link reset" ${action('reset')}>${icon('reset',15)}重置本局</button>
   </div>`;
 }
-function statsFor(id, round=state.stage) {
-  const record = hero().augments[id];
-  if (!record) return null;
-  const stats = record[round] || record[0];
+function statsFor(id) {
+  const stats = hero().augments[id]?.[0];
   if (!stats) return null;
-  return {id,win:stats[0],games:stats[1],fallback:!record[round],thin:stats[1]<state.minimum};
+  return {id,win:stats[0],games:stats[1],thin:stats[1]<state.minimum};
 }
 function delta(win) {
   const value = (win - hero().win) * 100;
@@ -174,19 +175,18 @@ function matchText(text,query) {
   return text.toLowerCase().replace(/\s/g,'').includes(query.toLowerCase().replace(/\s/g,''));
 }
 function rankRows() {
-  const rows = Object.keys(hero().augments).map(id=>statsFor(id)).filter(r=>r &&
+  const rows = Object.keys(hero().augments).map(statsFor).filter(r=>r &&
     (state.rarity==='all'||aug(r.id).rarity===state.rarity));
-  rows.sort((a,b)=>Number(a.fallback)-Number(b.fallback) ||
-    (a[state.sort]-b[state.sort])*(state.descending?-1:1) || b.games-a.games);
+  rows.sort((a,b)=>(a[state.sort]-b[state.sort])*(state.descending?-1:1) || b.games-a.games);
   let rank = 0;
   const result = rows.map(row=>{
-    const { id, win, games, fallback, thin } = row;
-    const index = fallback || thin ? 0 : ++rank;
+    const { id, win, games, thin } = row;
+    const index = thin ? 0 : ++rank;
     if ((thin && !state.query.trim()) || !matchText(aug(id).name,state.query)) return '';
     const chosen = state.candidates.includes(id);
     const held = state.held.includes(id);
     const actionName = held ? '已拿' : chosen ? '取消对比' : '加入对比';
-    const tag = fallback ? '综合' : thin ? '小样本' : '';
+    const tag = thin ? '小样本' : '';
     return `<div class="columns row">
       <span class="num n${index}">${index||'—'}</span>
       <button class="row-name" ${action('detail',id)}>${emblem(id)}<span>${augName(id)}</span>${tag?`<small>${tag}</small>`:''}</button>
@@ -203,8 +203,8 @@ function paired(id) {
   return matches.sort((a,b)=>b[3]-a[3]);
 }
 function comparePanel() {
-  const rows = state.candidates.map(id=>statsFor(id));
-  const eligible = rows.filter(row=>row && !row.thin && !row.fallback);
+  const rows = state.candidates.map(statsFor).filter(Boolean);
+  const eligible = rows.filter(row=>!row.thin);
   const best = Math.max(...eligible.map(row=>row.win));
   const showBest = rows.length>1 && eligible.length===rows.length && eligible.filter(r=>r.win===best).length===1;
   const slots = rows.map(r=>{
@@ -213,7 +213,7 @@ function comparePanel() {
     const first = showBest && r.win===best;
     return `<div class="candidate ${first?'leading':''}">
       <div class="candidate-base">${emblem(r.id)}<button ${action('detail',r.id)} class="candidate-name">${augName(r.id)}
-      <small>${r.fallback?'综合':rounds[state.stage]} · ${count(r.games)} 场${r.thin?' · 小样本':''}</small></button>
+      <small>综合 · ${count(r.games)} 场${r.thin?' · 小样本':''}</small></button>
       <b>${pct(r.win)}</b><button class="take" ${action('take',r.id)}>选它</button>${iconBtn('candidate','close','移除候选',r.id)}</div>
       ${state.held.length?`<p>${match?`全阶段搭配 ${augName(String(match[0])===r.id?match[1]:match[0])} · ${pct(match[2])} / ${count(match[3])} 场`:'与已拿符文暂无配对记录'}</p>`:''}</div>`;
   }).join('');
@@ -343,10 +343,10 @@ function pickerList(query) {
   const suggested=recent.length?`<div class="recent-title">上次候选 · 点选补记</div>${recent.map(id=>
     `<button class="picker-row recent" ${action('held',id)}>${emblem(id)}<span>${augName(id)}</span></button>`).join('')}<div class="recent-title">其他符文</div>`:'';
   const rows=Object.keys(hero().augments).filter(id=>!excluding.has(id)&&!recent.includes(id)&&matchText(aug(id).name,query))
-    .map(id=>statsFor(id,pickerMode==='held'?0:state.stage)).filter(Boolean)
-    .sort((a,b)=>Number(a.fallback)-Number(b.fallback)||b.games-a.games)
+    .map(statsFor).filter(Boolean)
+    .sort((a,b)=>b.games-a.games)
     .map(row=>`<button class="picker-row" ${action(pickerMode,row.id)}>${emblem(row.id)}<span>${augName(row.id)}</span>
-    <small>${row.fallback?'综合 ':''}${pct(row.win)}</small></button>`).join('');
+    <small>${pct(row.win)}</small></button>`).join('');
   return (suggested+rows)||'<div class="empty">该英雄暂无匹配记录</div>';
 }
 function details(id) {
@@ -354,12 +354,11 @@ function details(id) {
   const isHeld = state.held.includes(id);
   const chosen = state.candidates.includes(id);
   const matches = paired(id);
-  const current = state.stage;
   openModal(`${emblem(id)}${augName(id)}`, `<div class="detail scroll">
     <p>${escapeText(hero().name)} · ${labels[aug(id).rarity]||''} · 全分段</p>
-    ${rounds.map((label,i)=>{
+    ${detailRounds.map((label,i)=>{
       const row = stats?.[i];
-      return `<div class="round-detail ${i===current?'highlight':''}"><span>${label}</span>
+      return `<div class="round-detail ${i===0?'highlight':''}"><span>${label}</span>
         <div class="track"><i style="width:${row?row[0]*100:0}%"></i></div>
         <b>${row?pct(row[0]):'—'}</b><small>${row?count(row[1])+' 场':'无记录'}</small></div>`;
     }).join('')}
@@ -373,7 +372,7 @@ function pairDetail(value) {
   const match = hero().pairs.find(([a,b])=>[String(a),String(b)].includes(first)&&[String(a),String(b)].includes(second));
   if (!match) return;
   openModal('双符文搭配',`<div class="detail">
-    <div class="pair-detail">${[first,second].map(id=>`<button ${action('detail',id)}>${emblem(id)}${augName(id)}<small>单卡综合 ${pct(statsFor(id,0)?.win)}</small></button>`).join(icon('plus'))}</div>
+    <div class="pair-detail">${[first,second].map(id=>`<button ${action('detail',id)}>${emblem(id)}${augName(id)}<small>单卡综合 ${pct(statsFor(id)?.win)}</small></button>`).join(icon('plus'))}</div>
     <div class="pair-result"><b>${pct(match[2])}</b><span>组合胜率 · ${count(match[3])} 场 · 全阶段</span></div>
     <div class="modal-actions">${[first,second].map(id=>`<button class="outline" ${action('held',id)} ${state.held.includes(id)?'disabled':''}>已拿 ${augName(id)}</button>`).join('')}</div></div>`);
 }
@@ -466,9 +465,19 @@ function syncClientControls() {
     modal.querySelector('#install-client').hidden = !available;
   }
 }
+// Only the native updater can report a verified offer. A postponed prompt
+// stays in this window and never brings the client to the foreground.
+function showPendingUpdate() {
+  if (!promptOnUpdate || client.status!=='available' || !client.latest ||
+      !state.autoClientUpdate || client.latest===promptedVersion ||
+      !clientWindowVisible || document.hidden || inSession || modal.open) return;
+  showClientUpdate();
+}
 function showClientUpdate() {
   if (!client.latest || !['available','downloading','installing'].includes(client.status)) return;
-  openModal('客户端更新',`<div class="detail scroll">
+  promptOnUpdate = false;
+  promptedVersion = client.latest;
+  openModal(client.status==='available' ? '发现新版本' : '客户端更新',`<div class="detail scroll">
     <div class="app-version"><img src="mark.svg" width="36" alt=""><b>潮汐海斗</b>
       <small>v${escapeText(settings.version)}</small>${icon('arrow',16)}<strong>v${escapeText(client.latest)}</strong></div>
     <p id="restart-note">更新后客户端会重启。仍在同一局时会尝试恢复已确认的英雄和已拿符文，候选记录会清空。建议等本局结束再更新。</p>
@@ -481,28 +490,32 @@ function showClientUpdate() {
   </div>`,'client-dialog');
   syncClientControls();
 }
-function checkClient(automatic) {
+function checkClient(source) {
   if (!bridge || clientBusy()) return;
+  promptOnUpdate = source==='startup' || source==='reopen';
   client.status = 'checking';
   client.message = '正在检查客户端更新…';
   syncClientControls();
-  bridge.postMessage(automatic ? 'client-check-auto' : 'client-check');
+  bridge.postMessage(source==='startup' ? 'client-check-auto' : 'client-check');
 }
 function receiveClient(info) {
   if (!['checking','available','current','error','downloading','installing'].includes(info.status)) return;
   const wasInstalling = client.status==='downloading' || client.status==='installing';
   client.status = info.status;
+  if (typeof info.visible==='boolean') clientWindowVisible=info.visible;
   if (info.version) settings.version = info.version;
   client.latest = info.latest || (wasInstalling ? client.latest : '');
   client.message = info.message || '';
+  if (info.status!=='checking' && (info.status!=='available' || !client.latest || !state.autoClientUpdate)) promptOnUpdate=false;
   syncClientControls();
+  showPendingUpdate();
   if (wasInstalling && info.status==='error' && !modal.open) toast(client.message || '客户端更新失败，请在设置中重试');
 }
 function sendOverlay() {
   if (!data || !bridge) return;
   bridge.postMessage('overlay:'+JSON.stringify({
-    hero:state.hero, stage:state.stage, held:state.held, candidates:state.candidates,
-    ...overlay, sessionRevision, gameRevision
+    hero:state.hero, held:state.held, candidates:state.candidates,
+    ...overlay, stage:0, sessionRevision, gameRevision
   }));
 }
 function displayOverlayStatus() {
@@ -514,6 +527,7 @@ function displayOverlayStatus() {
 function receiveOverlay(info) {
   if (!overlay.enabled && !info.reset) return;
   inSession=info.inSession===true;
+  if (!inSession) showPendingUpdate();
   if (overlay.enabled && typeof info.status==='string') {
     overlayStatus = info.status;
     displayOverlayStatus();
@@ -529,7 +543,7 @@ function receiveOverlay(info) {
     state.hero = next;
     state.buildStyle = '';
   }
-  if (modal.open && !modal.matches('.overlay-dialog, .configuration, .hero-dialog')) modal.close();
+  if (modal.open && !modal.matches('.overlay-dialog, .configuration, .hero-dialog, .client-dialog')) modal.close();
   render();
   if (modal.open && modal.matches('.overlay-dialog')) showOverlay();
 }
@@ -612,7 +626,6 @@ function updateMessage() {
 function resetSession(keepHeld=false) {
   sessionRevision++;
   lastOffer=[];
-  state.stage=0;
   if(!keepHeld){gameRevision++;state.held=[];}
   state.candidates=[];
   state.query='';
@@ -635,13 +648,7 @@ function hold(id, take) {
   if (take) {
     state.candidates=[];
     state.query='';
-    if (state.stage>0 && state.stage<4) {
-      state.stage++;
-      toast('已记录，切换到'+rounds[state.stage]);
-    } else {
-      state.stage=0;
-      toast('已记录，当前显示综合胜率');
-    }
+    toast('已记入本局已拿符文');
   }
 }
 function askUpdate() {
@@ -666,7 +673,7 @@ document.addEventListener('click', event=>{
     case 'close': modal.close();return;
     case 'page': state.page=v;keep=false;break;
     case 'settings': showSettings();return;
-    case 'client-check': checkClient(false);return;
+    case 'client-check': checkClient('manual');return;
     case 'client-review': showClientUpdate();return;
     case 'client-releases': bridge?.postMessage('client-releases');return;
     case 'client-install':
@@ -726,7 +733,6 @@ document.addEventListener('click', event=>{
       localStorage.setItem('favorites',JSON.stringify(state.favorites));
       toast(state.favorites.includes(state.hero)?'已收藏，切换英雄时将优先显示':'已取消收藏');
       break;
-    case 'stage': state.stage=Number(v);keep=false;break;
     case 'rarity': state.rarity=v;keep=false;break;
     case 'show-all':
       state.rarity='all';
@@ -766,6 +772,8 @@ document.addEventListener('click', event=>{
   if (modal.open) modal.close();
   render(keep);
 });
+modal.addEventListener('close',showPendingUpdate);
+document.addEventListener('visibilitychange',showPendingUpdate);
 modal.addEventListener('click',e=>{
   if(e.target!==modal) return;
   const box=modal.getBoundingClientRect();
@@ -791,6 +799,7 @@ document.addEventListener('input',event=>{
   }
   if (id==='auto-client-update') {
     state.autoClientUpdate=event.target.checked;
+    if (!state.autoClientUpdate) promptOnUpdate=false;
     localStorage.setItem('autoClientUpdate',String(state.autoClientUpdate));
   }
   const key=event.target.dataset.overlay;
@@ -827,10 +836,16 @@ async function loadStats() {
 async function startup() {
   bridge?.addEventListener('message',async event=>{
     const info=event.data;
+    if (info?.type==='client-visibility') {
+      clientWindowVisible=info.visible===true;
+      showPendingUpdate();
+      return;
+    }
     if (info?.type==='reopen') {
       if (data && startupCheckHandled) {
         if (state.autoUpdate && settings.source) askUpdate();
-        if (state.autoClientUpdate && client.status!=='available') checkClient(false);
+        if (state.autoClientUpdate && client.status!=='available') checkClient('reopen');
+        showPendingUpdate();
       }
       return;
     }
@@ -869,7 +884,7 @@ async function startup() {
     updateMessage();
     if (info.status==='ready' && !startupCheckHandled) {
       startupCheckHandled = true;
-      if (state.autoClientUpdate) checkClient(true);
+      if (state.autoClientUpdate) checkClient('startup');
     }
     if ((info.status==='ready'&&state.autoUpdate || info.status==='saved')&&settings.source) askUpdate();
   });
