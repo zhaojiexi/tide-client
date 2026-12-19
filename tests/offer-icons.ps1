@@ -1,4 +1,5 @@
-# Offline only. Uses the bundled icon atlas and small synthetic title strips.
+# Optional local screenshot of the three-card donation offer, never copied.
+param([string]$DonationScreenshot)
 $ErrorActionPreference='Stop'
 $root=Split-Path -LiteralPath $PSScriptRoot
 $out=(New-Item -ItemType Directory -Force -Path (Join-Path $root 'bin\tests')).FullName
@@ -13,5 +14,9 @@ foreach($name in @('Foundation','Globalization','Graphics','Media','Storage')){
 foreach($name in @('CardReader','OfferIconReader','TitleTemplates')){ $options+=Join-Path $root "native\$name.cs" }
 & $compiler @options (Join-Path $PSScriptRoot 'offer-icons.cs')
 if($LASTEXITCODE){exit $LASTEXITCODE}
-& $exe $root
+if ($DonationScreenshot) {
+    & $exe $root (Resolve-Path -LiteralPath $DonationScreenshot).Path
+} else {
+    & $exe $root
+}
 exit $LASTEXITCODE

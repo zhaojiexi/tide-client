@@ -85,20 +85,15 @@ namespace Tide
         internal static float Scale(Size size) {
             return Math.Min((size.Height*.91f)/OverlayArt.Height,Math.Max(.94f,Math.Min(1.8f,size.Height/940f)));
         }
-        internal static Point Corner(Size size,float scale)
+        internal static Point Corner(Size size,float scale,bool left)
         {
-            return new Point(size.Width-(int)Math.Ceiling(59*scale), Math.Max(22,(int)(size.Height*.075)));
+            return PanelAt(size,scale,(int)Math.Ceiling(50*scale),left);
         }
-        internal static Point PanelAt(Size size,float scale,int width)
+        // Anchor the dock, inward-facing feedback and expanded panel to the same edge.
+        internal static Point PanelAt(Size size,float scale,int width,bool left)
         {
-            var p=Corner(size,scale);
-            return new Point(size.Width-width-(int)(9*scale),p.Y);
-        }
-        internal static Point DockAt(Size size,float scale,int width)
-        {
-            var p=Corner(size,scale);
-            p.X+=(int)Math.Ceiling(50*scale)-width;
-            return p;
+            int gap=(int)(9*scale);
+            return new Point(left?gap:size.Width-width-gap,Math.Max(22,(int)(size.Height*.075)));
         }
         internal static RescanAction ActionFor(bool lobby,bool waiting,OverlayOptions opt)
         {
@@ -109,11 +104,11 @@ namespace Tide
         {
             return Math.Min(Scale(size),size.Height*.91f/height);
         }
-        internal static Rectangle PanelBounds(Size size,float scale,bool waiting,int panelHeight)
+        internal static Rectangle PanelBounds(Size size,float scale,bool waiting,int panelHeight,bool left)
         {
             int width=(int)Math.Ceiling((waiting?OverlayArt.WaitingWidth:OverlayArt.Width)*scale);
             int height=(int)Math.Ceiling(panelHeight*scale);
-            return new Rectangle(PanelAt(size,scale,width),new Size(width,height));
+            return new Rectangle(PanelAt(size,scale,width,left),new Size(width,height));
         }
         internal static float HintScale(Size size)
         {
@@ -124,18 +119,18 @@ namespace Tide
             return new Point(Math.Max(0,Math.Min(size.Width-tile.Width,anchor.X-tile.Width/2)),
                 Math.Min(size.Height-tile.Height,(int)(size.Height*.70)));
         }
-        internal static Rectangle RescanAt(Size size,float scale,bool waiting,bool lobby)
+        internal static Rectangle RescanAt(Size size,float scale,bool waiting,bool lobby,bool left)
         {
-            if(waiting)return ButtonAt(size,scale,true,200,52);
-            return ButtonAt(size,scale,false,lobby?254:154,OverlayArt.GameToolsY);
+            if(waiting)return ButtonAt(size,scale,true,200,52,left);
+            return ButtonAt(size,scale,false,lobby?254:154,OverlayArt.GameToolsY,left);
         }
-        internal static Rectangle MainAt(Size size,float scale,bool waiting)
+        internal static Rectangle MainAt(Size size,float scale,bool waiting,bool left)
         {
-            return ButtonAt(size,scale,waiting,waiting?14:254,waiting?52:OverlayArt.GameToolsY);
+            return ButtonAt(size,scale,waiting,waiting?14:254,waiting?52:OverlayArt.GameToolsY,left);
         }
-        private static Rectangle ButtonAt(Size size,float scale,bool waiting,int x,int y)
+        private static Rectangle ButtonAt(Size size,float scale,bool waiting,int x,int y,bool left)
         {
-            var p=PanelAt(size,scale,(int)Math.Ceiling((waiting?OverlayArt.WaitingWidth:OverlayArt.Width)*scale));
+            var p=PanelAt(size,scale,(int)Math.Ceiling((waiting?OverlayArt.WaitingWidth:OverlayArt.Width)*scale),left);
             p.Offset((int)Math.Round(x*scale),(int)Math.Round(y*scale));
             return new Rectangle(p,new Size((int)Math.Ceiling(94*scale),(int)Math.Ceiling(27*scale)));
         }
@@ -213,13 +208,13 @@ namespace Tide
         {
             if(!open || page==0)return false;
             Size area=new Size(ClientSize.Width,ClientSize.Height-54);
-            return LabelLayout.MainAt(area,PreviewScale(area,PreviewHeight,false),false).Contains(at.X,at.Y-54);
+            return LabelLayout.MainAt(area,PreviewScale(area,PreviewHeight,false),false,opt.dockLeft).Contains(at.X,at.Y-54);
         }
         private bool OverRescan(Point at)
         {
             if(!open || LabelLayout.ActionFor(page==0,Waiting,opt)==RescanAction.None)return false;
             Size area=new Size(ClientSize.Width,ClientSize.Height-54);
-            return LabelLayout.RescanAt(area,PreviewScale(area,PreviewHeight,page==0),Waiting,page==0).Contains(at.X,at.Y-54);
+            return LabelLayout.RescanAt(area,PreviewScale(area,PreviewHeight,page==0),Waiting,page==0,opt.dockLeft).Contains(at.X,at.Y-54);
         }
         protected override void OnMouseDown(MouseEventArgs e)
         {
@@ -242,9 +237,9 @@ namespace Tide
             Cursor=OverRescan(e.Location) || OverMain(e.Location)?Cursors.Hand:Cursors.Default;
             Size area=new Size(ClientSize.Width,ClientSize.Height-54);
             float s=PreviewScale(area,PreviewHeight,page==0);
-            var point=LabelLayout.Corner(area,s);
-            var hot=new Rectangle(point,new Size((int)(50*s),(int)(50*s)));
-            var body=LabelLayout.PanelBounds(area,s,Waiting,PreviewHeight);
+            var point=LabelLayout.Corner(area,s,opt.dockLeft);
+            var hot=new Rectangle(point,new Size((int)Math.Ceiling(50*s),(int)Math.Ceiling(50*s)));
+            var body=LabelLayout.PanelBounds(area,s,Waiting,PreviewHeight,opt.dockLeft);
             var p=new Point(e.X,e.Y-54);
             if(hot.Contains(p) || (open && body.Contains(p))) {
                 leave.Stop();if(!open){open=true;Invalidate();}
@@ -294,14 +289,20 @@ namespace Tide
             string showHero=waiting?null:hero;
             int panelHeight=art.PanelHeight(showHero,opt,mode==0);
             float s=PreviewScale(size,panelHeight,mode==0);
+            var panel=LabelLayout.PanelBounds(size,s,waiting,panelHeight,opt.dockLeft);
+            string corner=opt.dockLeft?"左上角":"右上角";
             float rs=Math.Max(w/(float)scene.Width,h/(float)scene.Height);
             g.DrawImage(scene,(w-scene.Width*rs)*.5f,(h-scene.Height*rs)*.5f,scene.Width*rs,scene.Height*rs);
             using(var dark=new LinearGradientBrush(new Rectangle(0,0,w,h),Color.FromArgb(123,5,13,25),Color.FromArgb(212,6,14,25),90f))
                 g.FillRectangle(dark,0,0,w,h);
             if(mode==0){
-                int left=w/5;
-                DrawTeam(g,size,left);
-                int right=expanded?LabelLayout.PanelBounds(size,s,waiting,panelHeight).Left:w;
+                int inset=expanded && opt.dockLeft?panel.Right:0;
+                var teamState=g.Save();
+                g.TranslateTransform(inset,0);
+                DrawTeam(g,size,w/5);
+                g.Restore(teamState);
+                int left=inset+w/5;
+                int right=expanded && !opt.dockLeft?panel.Left:w;
                 int room=right-left;
                 int columns=room<680?5:10;
                 float gap=Math.Min((room-20)/(float)columns,h*(columns==5?.115f:.126f));
@@ -319,15 +320,19 @@ namespace Tide
                     Label(g,art.Data.Hero(id)["name"].ToString(),slot.X-gap*.13f,slot.Bottom+gap*.42f,edge+gap*.26f,28,13,Gray,false,1);
                 }
                 Label(g,lobbyConfirmed?"已确认 · "+art.Data.Hero(hero)["name"]:"队伍和备战席胜率",left,h*.66f,room,44,25,White,true,1);
-                string hint=lobbyConfirmed?"悬停右上角头像查看出装和加点":expanded?"点击「重新识别」模拟选中英雄":"悬停右上角「潮」字，点击「重新识别」模拟选中英雄";
+                string hint=expanded?(lobbyConfirmed?"移开鼠标收起小窗":"点击「重新识别」模拟选中英雄"):
+                    "悬停"+corner+"的黄色小鹿"+(lobbyConfirmed?"查看出装和加点":"，点击「重新识别」模拟选中英雄");
                 Label(g,hint,left,h*.66f+53,room,30,14,Gray,false,1);
             }
             if(mode==1){
-                int tw=Math.Max(420,w-(int)(OverlayArt.Width*s)-70);
+                var content=g.Save();
+                int tw=Math.Min(opt.dockLeft?w-panel.Right:panel.Left,Math.Max(420,w-panel.Width-70));
+                if(opt.dockLeft)g.TranslateTransform(w-tw,0);
                 art.Icon(g,"heroes",hero,tw/2-43,h*.29f,86,true);
                 Label(g,art.Data.Hero(hero)["name"].ToString(),0,h*.29f+96,tw,42,26,White,true,1);
-                Label(g,"将鼠标移到右上角头像，展开局内小窗",0,h*.29f+155,tw,28,16,White,false,1);
+                Label(g,"将鼠标移到"+corner+"的黄色小鹿，展开局内小窗",0,h*.29f+155,tw,28,16,White,false,1);
                 Label(g,opt.cards?"点击「重新识别」预览选牌标注  ·  移开鼠标自动收起":"鼠标移开自动收起",0,h*.29f+191,tw,24,13,Gray,false,1);
+                g.Restore(content);
             }
             if(mode==2) {
                 var anchors=CardReader.Anchors(size,3);
@@ -355,12 +360,12 @@ namespace Tide
                 Label(g,"可在主窗口选择三张候选符文，再回来查看标注效果",0,footer+33,w,22,13,Gray,false,1);
             }
             string message=feedback.Enabled?(mode==0?"已确认英雄":"预览 · "+cards.Length+" 张卡牌"):null;
-            using(var tile=expanded?art.Panel(showHero,opt,s,mode==0,message):art.Dock(showHero,s,message))
-                g.DrawImageUnscaled(tile,expanded?LabelLayout.PanelAt(size,s,tile.Width):LabelLayout.DockAt(size,s,tile.Width));
+            using(var tile=expanded?art.Panel(showHero,opt,s,mode==0,message):art.Dock(s,opt.dockLeft,message))
+                g.DrawImageUnscaled(tile,LabelLayout.PanelAt(size,s,tile.Width,opt.dockLeft));
             if(expanded && LabelLayout.ActionFor(mode==0,waiting,opt)!=RescanAction.None)
-                using(var button=OverlayArt.RescanTile(s))g.DrawImageUnscaled(button,LabelLayout.RescanAt(size,s,waiting,mode==0).Location);
+                using(var button=OverlayArt.RescanTile(s))g.DrawImageUnscaled(button,LabelLayout.RescanAt(size,s,waiting,mode==0,opt.dockLeft).Location);
             if(expanded && mode!=0)
-                using(var button=OverlayArt.MainTile(s))g.DrawImageUnscaled(button,LabelLayout.MainAt(size,s,waiting).Location);
+                using(var button=OverlayArt.MainTile(s))g.DrawImageUnscaled(button,LabelLayout.MainAt(size,s,waiting,opt.dockLeft).Location);
             g.Restore(saved);
         }
         internal void Export(string directory)

@@ -60,6 +60,14 @@ class HeldIconDelta
                 Check(reader.MatchNew(bg, size, offer, empty, before) == null, "unchanged HUD");
                 using (var after = (Bitmap)bg.Clone())
                 {
+                    Stamp(after, "1384", 200, 90, side);
+                    Check(reader.MatchNew(after, size, new[]{"1072","3118","1384"}, empty, before) == "1384",
+                          "donation in verified offer at " + h);
+                    Check(reader.MatchNew(after, size, new[]{"1072","2127","1384"}, empty, before) == null,
+                          "donation with identical artwork in same offer at " + h);
+                }
+                using (var after = (Bitmap)bg.Clone())
+                {
                     Stamp(after, "3018", 200, 90, side);
                     Check(reader.MatchNew(after, size, offer, empty, before) == "3018", "new glyph over bar at " + h);
                     Check(reader.MatchNew(after, size, offer, new[]{"3018"}, before) == null, "already held");

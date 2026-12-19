@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
 using System.Linq;
@@ -84,6 +85,27 @@ class OfferIcons
             }
         }
         Console.WriteLine("PASS donation title normalization, leading stroke and icon veto");
+    }
+    static void DonationOffer(string root,string file,OfferIconReader verifier)
+    {
+        var expected=new[]{"1072","3118","1384"};
+        var reader=new CardReader(names);
+        using(var frame=new Bitmap(file))
+        using(var band=frame.Clone(CardReader.Band(frame.Size),PixelFormat.Format32bppArgb))
+        using(var icons=frame.Clone(CardReader.IconBand(frame.Size),PixelFormat.Format32bppArgb)){
+            foreach(bool rescan in new[]{false,true}){
+                reader.ForgetOffer();
+                var first=reader.Read(band,frame.Size,true,null,rescan);
+                Check(reader.NeedsIconCheck,"Donation offer did not request icon verification");
+                var result=reader.VerifyIcons(icons,frame.Size,first,root);
+                Check(result.SequenceEqual(expected),"Donation offer misread: "+String.Join(",",result));
+                Check(reader.Read(band,frame.Size,true,result,rescan).SequenceEqual(expected) &&
+                      !reader.NeedsIconCheck,"Stable donation offer changed or requested another check");
+            }
+            Check(verifier.Verify(icons,frame.Size,expected,4)[2]=="","Shared artwork confirmed uncertain text");
+            Check(verifier.Verify(icons,frame.Size,expected,4,null,4)[2]=="1384","Large donation artwork missed");
+        }
+        Console.WriteLine("PASS original donation offer [1072,3118,1384], stable frame, rescan and shared icon");
     }
     static void ExclamationTitles(string root)
     {
@@ -548,6 +570,7 @@ class OfferIcons
         // its central symbol with multiple cards in the bundled atlas.
         string[] ids={"3018","3132","3081"};
         DonationTitle(root);
+        if(args.Length>1)DonationOffer(root,args[1],verifier);
         ExclamationTitles(root);
         TemplateChecks(verifier);
         FailedOfferRetry(root);

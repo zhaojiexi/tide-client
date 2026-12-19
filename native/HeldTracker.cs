@@ -115,6 +115,7 @@ namespace Tide
                    Enumerable.Range(0,visible.Length).All(i=>String.IsNullOrEmpty(visible[i]) || visible[i]==reference[i])){
                     offered=(string[])reference.Clone();
                     singleFrame=true;
+                    lastFull=now;
                     return;
                 }
                 if(ids.Length>=2 && ids.Distinct().Count()==ids.Length && !ids.Any(held.Contains))

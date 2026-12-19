@@ -33,6 +33,44 @@ class LobbyBench
         Console.WriteLine("PASS {0} [{1}]",test,String.Join(",",result.Bench));
     }
 
+    // Exercise the in-game portrait reader separately from the top bench:
+    // a body and its borrowed portrait must both be individually recognizable.
+    static void HudPortraits(LobbyReader reader, string root)
+    {
+        var index=new JavaScriptSerializer().Deserialize<Dictionary<string,int>>(
+            File.ReadAllText(Path.Combine(root,"assets","overlay.json")));
+        using(var atlas=new Bitmap(Path.Combine(root,"assets","overlay.png")))
+        foreach(int h in new[]{720,1080,1440})
+        {
+            var size=new Size(h*16/9,h);
+            var area=LobbyReader.HudArea(size);
+            foreach(string id in new[]{"234","887"})
+            foreach(int d in new[]{72,80,88,94,102})
+            {
+                int k=index["heroes/"+id],side=(int)Math.Round(d*h/1080.0);
+                var box=new Rectangle((int)(size.Width*.356)-area.X-side/2,(int)(h*.943)-area.Y-side/2,side,side);
+                using(var hud=new Bitmap(area.Width,area.Height))
+                {
+                    using(var g=Graphics.FromImage(hud))
+                    using(var ring=new GraphicsPath())
+                    using(var pen=new Pen(Color.Goldenrod,h/320f))
+                    {
+                        g.Clear(Color.FromArgb(12,17,22));
+                        g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+                        g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+                        ring.AddEllipse(box);
+                        g.SetClip(ring);
+                        g.DrawImage(atlas,box,k%24*52+1,k/24*52+1,50,50,GraphicsUnit.Pixel);
+                        g.ResetClip();
+                        g.DrawEllipse(pen,box);
+                    }
+                    if(reader.ReadHud(hud,size)!=id)throw new Exception("HUD "+id+" at "+h+"p size "+side);
+                }
+            }
+            Console.WriteLine("PASS Viego and Gwen HUD portraits at "+h+"p");
+        }
+    }
+
     static void Synthetic(LobbyReader reader, string root)
     {
         var index = new JavaScriptSerializer().Deserialize<Dictionary<string,int>>(
@@ -43,14 +81,29 @@ class LobbyBench
             var area = LobbyReader.Areas(size)[0];
             using (var top = new Bitmap(area.Width,area.Height))
             {
-                foreach (int shift in new[]{1,-1,0})
+                int dy=(int)Math.Round(Slot(size,0).Height/16.0);
+                int lift=(int)Math.Round(Slot(size,0).Height*7.0/48);
+                foreach (Point shift in new[]{new Point(0,-lift),new Point(0,lift),
+                                             new Point(0,dy),new Point(0,-dy),new Point(1,1),
+                                             new Point(-1,-1),new Point(1,-1),Point.Empty})
                 {
                     var ids = new string[10];
-                    if (shift!=0)
+                    if (shift.X!=0)
                     {
-                        ids[shift>0 ? 1 : 8]="35";
-                        ids[shift>0 ? 6 : 0]="61";
-                        ids[shift>0 ? 9 : 3]="56";
+                        // A one-pixel diagonal shift falls between the coarse samples at 720p.
+                        ids[2]="35"; ids[5]="420"; ids[6]="77";
+                    }
+                    else if (Math.Abs(shift.Y)==lift)
+                    {
+                        // A low-confidence center crop can mistake Udyr for Aphelios.
+                        ids[3]="523"; ids[5]="77"; ids[7]="61";
+                        ids[8]="516"; ids[9]="235";
+                    }
+                    else if (shift.Y!=0)
+                    {
+                        ids[shift.Y>0 ? 1 : 8]="35";
+                        ids[shift.Y>0 ? 6 : 0]="61";
+                        ids[shift.Y>0 ? 9 : 3]="56";
                     }
                     using (var g = Graphics.FromImage(top))
                     {
@@ -73,12 +126,18 @@ class LobbyBench
                             }
                             int k=index["heroes/"+ids[i]];
                             g.SetClip(face);
-                            face.Offset(0,shift*(int)Math.Round(face.Height/16.0));
+                            face.Offset(shift);
                             g.DrawImage(atlas,face,k%24*52+1,k/24*52+1,50,50,GraphicsUnit.Pixel);
                             g.ResetClip();
+                            if (Math.Abs(shift.Y)==lift && i>=8)
+                            {
+                                face.Offset(-shift.X,-shift.Y);
+                                using (var dim=new SolidBrush(Color.FromArgb(i==8 ? 155 : 180,Color.Black)))
+                                    g.FillRectangle(dim,face);
+                            }
                         }
                     }
-                    Check(reader,top,size,"bench "+size.Width+" displacement "+shift,shift==0 ? null : ids);
+                    Check(reader,top,size,"bench "+size.Width+" displacement "+shift,shift.IsEmpty ? null : ids);
                 }
             }
         }
@@ -91,11 +150,24 @@ class LobbyBench
         {
             var reader = new LobbyReader(args[0]);
             // The fourth portrait is dimmed and ambiguous. Leave its slot empty.
-            if (args.Length>1)
+            if (args.Length>1 && args[1]!="-")
                 using (var saved = new Bitmap(args[1]))
                 using (var top = saved.Clone(LobbyReader.Areas(saved.Size)[0],PixelFormat.Format32bppArgb))
                     Check(reader,top,saved.Size,"local bench",new[]{"61","35","56",null,"15","7","893",null,null,null});
+            if (args.Length>2 && args[2]!="-")
+                using (var saved = new Bitmap(args[2]))
+                using (var top = saved.Clone(LobbyReader.Areas(saved.Size)[0],PixelFormat.Format32bppArgb))
+                    Check(reader,top,saved.Size,"Illaoi in slot 6",new[]{"38","33","80","267","99","420","360",null,null,null});
+            if (args.Length>3 && args[3]!="-")
+                using (var saved = new Bitmap(args[3]))
+                using (var top = saved.Clone(LobbyReader.Areas(saved.Size)[0],PixelFormat.Format32bppArgb))
+                    Check(reader,top,saved.Size,"Vex in slot 1",new[]{"711","85","221","432","19","246",null,null,null,null});
+            if (args.Length>4 && args[4]!="-")
+                using (var saved = new Bitmap(args[4]))
+                using (var top = saved.Clone(LobbyReader.Areas(saved.Size)[0],PixelFormat.Format32bppArgb))
+                    Check(reader,top,saved.Size,"Aphelios in slot 4",new[]{"876","120","72","523","126","7",null,null,null,null});
             Synthetic(reader,args[0]);
+            HudPortraits(reader,args[0]);
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine("FAIL "+ex.Message); return 1; }

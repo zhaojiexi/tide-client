@@ -1,5 +1,5 @@
 # Offline bench portrait tests. The optional image stays local.
-param([string]$Screenshot)
+param([string]$Screenshot,[string]$IllaoiScreenshot,[string]$VexScreenshot,[string]$ApheliosScreenshot)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -LiteralPath $PSScriptRoot
 $out = (New-Item -ItemType Directory -Force -Path (Join-Path $root 'bin\tests')).FullName
@@ -14,6 +14,9 @@ foreach ($name in @('Foundation','Globalization','Graphics','Media','Storage')) 
 & $compiler @options (Join-Path $root 'native\LobbyReader.cs') (Join-Path $PSScriptRoot 'lobby-bench.cs')
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $inputs = @($root)
-if ($Screenshot) { $inputs += (Resolve-Path -LiteralPath $Screenshot).Path }
+foreach ($path in @($Screenshot,$IllaoiScreenshot,$VexScreenshot,$ApheliosScreenshot)) {
+    if ($path) { $inputs += (Resolve-Path -LiteralPath $path).Path }
+    else { $inputs += '-' }
+}
 & $exe @inputs
 exit $LASTEXITCODE

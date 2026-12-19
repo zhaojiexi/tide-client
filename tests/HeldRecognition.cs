@@ -106,6 +106,27 @@ class EndToEnd {
             t.Observe(blank,1,400,empty,raw,empty);
             t.Observe(empty,2,700,empty,null,empty);
             if(t.Pending)throw new Exception("Fast choice survived lost HUD reference");
+
+            // The picked title can vanish first, one scan after the only full OCR.
+            // Run late in the match to distinguish offer age from process uptime.
+            var fading=(string[])raw.Clone();
+            fading[0]="";
+            Func<long,string[],string[],string[]> closeFast=(at,reference,observed)=>{
+                var tracker=new HeldTracker();
+                tracker.Observe(blank,0,10000,empty,raw,raw);
+                tracker.Observe(fading,0,at,empty,reference,observed);
+                tracker.Observe(fading,1,at+250,empty,reference,empty);
+                tracker.Observe(empty,2,at+500,empty,reference,empty);
+                return tracker.Due(at+750);
+            };
+            if(!closeFast(10250,raw,fading).SequenceEqual(raw))
+                throw new Exception("Lost a fast pick when its title faded first");
+            if(!closeFast(10801,raw,fading).SequenceEqual(raw.Skip(1)))
+                throw new Exception("A stale fade retained the vanished title");
+            var rerolled=(string[])raw.Clone();
+            rerolled[0]="1004";
+            if(!closeFast(10250,rerolled,rerolled).SequenceEqual(rerolled))
+                throw new Exception("Reroll retained a stale fast pick");
             Console.WriteLine("PASS fast pick in "+cards.Length+" cards, pre-OCR HUD and double verification");
         }
     }

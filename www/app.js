@@ -22,7 +22,11 @@ const startupOption = { enabled:false, available:false, pending:false, message:'
 let startupCheckHandled = false;
 const checkInterval = 6 * 60 * 60 * 1000;
 let checkTimer;
-const overlay = { enabled:!!bridge && localStorage.getItem('overlayEnabled')!=='false', bench:true, panel:true, cards:true, opacity:1, manual:false };
+const overlay = {
+  enabled:!!bridge && localStorage.getItem('overlayEnabled')!=='false',
+  dockLeft:localStorage.getItem('overlayDockLeft')==='true',
+  bench:true, panel:true, cards:true, opacity:1, manual:false
+};
 let overlayStatus = overlay.enabled?'等待英雄联盟窗口进入前台':'实战识别已关闭';
 let inSession = false;
 let sessionRevision = 0;
@@ -609,7 +613,7 @@ function receiveHeld(info) {
 }
 function showOverlay() {
   const previews = [['lobby','lobby','预览选人界面'],['cards','cards','预览三选一'],['panel','overlay','预览悬停小窗']];
-  const options = [['bench','队伍和备战席'],['cards','选牌胜率'],['panel','悬停小窗']];
+  const options = [['bench','队伍和备战席'],['cards','选牌胜率'],['panel','悬停小窗'],['dockLeft','小鹿放在左上角']];
   openModal('局内浮窗',`<div class="overlay-settings scroll">
     <div class="preview-actions">${previews.map(([value,glyph,label])=>
       `<button ${action('preview',value)}>${icon(glyph,23)}${label}</button>`).join('')}</div>
@@ -854,8 +858,9 @@ document.addEventListener('input',event=>{
     scheduleChecks();
   }
   const key=event.target.dataset.overlay;
-  if (['enabled','bench','panel','cards'].includes(key)) {
+  if (['enabled','bench','panel','cards','dockLeft'].includes(key)) {
     overlay[key]=event.target.checked;
+    if (key==='dockLeft') localStorage.setItem('overlayDockLeft',String(overlay.dockLeft));
     if (key==='enabled') {
       localStorage.setItem('overlayEnabled',String(overlay.enabled));
       inSession=false;

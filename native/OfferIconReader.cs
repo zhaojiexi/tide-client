@@ -121,7 +121,9 @@ namespace Tide
             // Card rows are centered by window height. Search only above the
             // OCR titles. Unknown layouts, covered icons and weak matches do
             // not overrule exact text.
-            for(int k=0;k<9;k++){
+            // Large card illustrations can fill the whole slot (14.8% of
+            // window height). Keep the same bounds for outer four-card slots.
+            for(int k=0;k<12;k++){
                 int side=(int)Math.Round(h*(.060+.008*k));
                 for(int dy=-11;dy<=10;dy++)for(int dx=-1;dx<=1;dx++){
                     if(!area.Extract(half+dx*step-side/2,y0+dy*step-side/2,side,signal))continue;

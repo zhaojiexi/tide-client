@@ -21,6 +21,7 @@ namespace Tide
         public bool enabled { get; set; }
         public bool bench { get; set; }
         public bool panel { get; set; }
+        public bool dockLeft { get; set; }
         public bool cards { get; set; }
         public int opacity { get; set; }
         public bool manual { get; set; }
@@ -238,7 +239,7 @@ namespace Tide
     internal sealed class OverlayArt : IDisposable
     {
         internal readonly OverlayData Data;
-        private readonly Bitmap tiles;
+        private readonly Bitmap tiles, dockDeer;
         private readonly Dictionary<string,int> index;
         internal static readonly Color Gold = Color.FromArgb(243,205,120), Mint = Color.FromArgb(112,235,207),
             White = Color.FromArgb(240,244,249), Gray = Color.FromArgb(172,188,209), Dim = Color.FromArgb(133,153,178);
@@ -261,8 +262,9 @@ namespace Tide
             var dir = Path.Combine(Program.SiteDirectory, "assets");
             tiles = new Bitmap(Path.Combine(dir, "overlay.png"));
             index = new JavaScriptSerializer().Deserialize<Dictionary<string,int>>(File.ReadAllText(Path.Combine(dir, "overlay.json")));
+            dockDeer = new Bitmap(Path.Combine(dir, "dock-deer.png"));
         }
-        public void Dispose() { tiles.Dispose(); }
+        public void Dispose() { tiles.Dispose(); dockDeer.Dispose(); }
         internal static void Setup(Graphics g)
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -319,18 +321,17 @@ namespace Tide
             using (var g=Graphics.FromImage(bitmap)) { Setup(g); g.ScaleTransform(scale,scale); draw(g); }
             return bitmap;
         }
-        internal Bitmap Dock(string hero,float scale,string feedback=null)
+        internal Bitmap Dock(float scale,bool left,string feedback=null)
         {
             int extra=string.IsNullOrEmpty(feedback)?0:137;
             return Tile(50+extra,50,scale,g=>{
                 if(extra>0){
-                    Box(g,1,8,129,34,9,Color.FromArgb(242,12,26,37),Color.FromArgb(58,124,122));
-                    Text(g,feedback,3,8,125,34,13,Mint,true,1);
-                    g.TranslateTransform(extra,0);
+                    int x=left?57:1;
+                    Box(g,x,8,129,34,9,Color.FromArgb(242,12,26,37),Color.FromArgb(58,124,122));
+                    Text(g,feedback,x+2,8,125,34,13,Mint,true,1);
+                    if(!left)g.TranslateTransform(extra,0);
                 }
-                Box(g,1,1,48,48,13,Color.FromArgb(225,13,21,33),Gold);
-                if (Data.Hero(hero)!=null) Icon(g,"heroes",hero,6,6,38,true);
-                else Text(g,"潮",1,1,48,48,20,Mint,true,1);
+                g.DrawImage(dockDeer,2,2,46,46);
                 Box(g,37,37,10,10,5,Mint,Color.FromArgb(13,21,33));
             });
         }

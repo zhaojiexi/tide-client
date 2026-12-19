@@ -62,29 +62,32 @@ foreach ($size in @([Drawing.Size]::new(720,480),[Drawing.Size]::new(1280,720),
                     [Drawing.Size]::new(3840,2160))) {
     $screen = [Drawing.Rectangle]::new([Drawing.Point]::Empty,$size)
     $scale = [single]$scaleFor.Invoke($null,@($size))
-    $corner = $cornerFor.Invoke($null,@($size,$scale))
-    foreach ($waiting in @($false,$true)) {
-        $button = $buttonFor.Invoke($null,@($size,$scale,$waiting,$false))
-        $lobbyButton = $buttonFor.Invoke($null,@($size,$scale,$waiting,$true))
-        $main = $mainFor.Invoke($null,@($size,$scale,$waiting))
-        $side = [int][Math]::Ceiling(50*$scale)
-        $hot = [Drawing.Rectangle]::new($corner,[Drawing.Size]::new($side,$side))
-        Assert-TideOverlay (!$hot.IntersectsWith($button)) 'hovering the dock must not put the button under the pointer'
-        Assert-TideOverlay (!$hot.IntersectsWith($main) -and !$button.IntersectsWith($main)) "main button overlaps another control at $size waiting=$waiting"
-        $bodyHeight=if($waiting){96}else{511}
-        $panel = $boundsFor.Invoke($null,@($size,$scale,$waiting,$bodyHeight))
-        $lobbyPanel = $boundsFor.Invoke($null,@($size,$scale,$waiting,$bodyHeight))
-        Assert-TideOverlay ($screen.Contains($lobbyPanel) -and $lobbyPanel.Contains($lobbyButton)) "lobby control off screen at $size"
-        if (!$waiting) {
-            Assert-TideOverlay ($button.Top -eq $main.Top -and $button.Right -lt $main.Left) "game actions must share one row at $size"
-            Assert-TideOverlay ($lobbyButton.Equals($main)) "lobby rescan must align with the game action row at $size"
+    foreach ($dockLeft in @($false,$true)) {
+        $corner = $cornerFor.Invoke($null,@($size,$scale,$dockLeft))
+        Assert-TideOverlay (($corner.X -lt $size.Width/2) -eq $dockLeft) "dock on wrong edge at $size"
+        foreach ($waiting in @($false,$true)) {
+            $button = $buttonFor.Invoke($null,@($size,$scale,$waiting,$false,$dockLeft))
+            $lobbyButton = $buttonFor.Invoke($null,@($size,$scale,$waiting,$true,$dockLeft))
+            $main = $mainFor.Invoke($null,@($size,$scale,$waiting,$dockLeft))
+            $side = [int][Math]::Ceiling(50*$scale)
+            $hot = [Drawing.Rectangle]::new($corner,[Drawing.Size]::new($side,$side))
+            Assert-TideOverlay (!$hot.IntersectsWith($button)) 'hovering the dock must not put the button under the pointer'
+            Assert-TideOverlay (!$hot.IntersectsWith($main) -and !$button.IntersectsWith($main)) "main button overlaps another control at $size waiting=$waiting"
+            $bodyHeight=if($waiting){96}else{511}
+            $panel = $boundsFor.Invoke($null,@($size,$scale,$waiting,$bodyHeight,$dockLeft))
+            $lobbyPanel = $boundsFor.Invoke($null,@($size,$scale,$waiting,$bodyHeight,$dockLeft))
+            Assert-TideOverlay ($screen.Contains($lobbyPanel) -and $lobbyPanel.Contains($lobbyButton)) "lobby control off screen at $size"
+            if (!$waiting) {
+                Assert-TideOverlay ($button.Top -eq $main.Top -and $button.Right -lt $main.Left) "game actions must share one row at $size"
+                Assert-TideOverlay ($lobbyButton.Equals($main)) "lobby rescan must align with the game action row at $size"
+            }
+            Assert-TideOverlay ($screen.Contains($panel) -and $panel.Contains($hot)) "panel off screen at $size waiting=$waiting"
+            Assert-TideOverlay ($panel.Contains($button) -and $button.Width -gt 0 -and $button.Height -gt 0) "button outside panel at $size waiting=$waiting"
+            Assert-TideOverlay ($panel.Contains($main) -and $button.Size.Equals($main.Size)) "main button outside panel or wrong size at $size waiting=$waiting"
         }
-        Assert-TideOverlay ($screen.Contains($panel) -and $panel.Contains($corner)) "panel off screen at $size waiting=$waiting"
-        Assert-TideOverlay ($panel.Contains($button) -and $button.Width -gt 0 -and $button.Height -gt 0) "button outside panel at $size waiting=$waiting"
-        Assert-TideOverlay ($panel.Contains($main) -and $button.Size.Equals($main.Size)) "main button outside panel or wrong size at $size waiting=$waiting"
     }
 }
-Write-Output 'PASS waiting and full panel hit areas at five resolutions'
+Write-Output 'PASS left and right waiting and full panel hit areas at five resolutions'
 
 # Check every bundled hero, including missing rows and the 3-row limit.
 $destiny = $stats.GetType().GetMethod('DestinyItems',$instance)
@@ -95,6 +98,25 @@ $panelScaleFor = $layout.GetMethod('PanelScale',$static)
 $heightFor = $artType.GetMethod('PanelHeight',$instance)
 $maxHeight = 0
 try {
+    # Feedback extends toward the center. Sample inside the artwork, away from antialiased edges.
+    $renderDock = $artType.GetMethod('Dock',$instance)
+    foreach ($dockLeft in @($false,$true)) {
+        foreach ($feedback in @($null,'Scanning')) {
+            $dock = $renderDock.Invoke($art,@([single]1,$dockLeft,$feedback))
+            try {
+                $x = if ($dockLeft) { 0 } else { $dock.Width - 50 }
+                Assert-TideOverlay ($dock.Height -eq 50 -and ($dock.Width -gt 50) -eq [bool]$feedback) 'dock and scan feedback geometry'
+                if ($feedback) { Assert-TideOverlay ($dock.GetPixel(($dock.Width-12-$x),25).A -gt 200) 'scan feedback missing beside icon' }
+                $dot = $dock.GetPixel(($x+42),42)
+                Assert-TideOverlay ($dot.A -gt 220 -and $dot.G -gt 200 -and $dot.R -lt 160) 'dock status dot missing'
+                $fur = $dock.GetPixel(($x+25),30)
+                Assert-TideOverlay ($dock.GetPixel(($x+25),5).A -lt 10) 'expected transparency between antlers'
+                Assert-TideOverlay ($fur.A -gt 220 -and $fur.R -gt 220 -and $fur.G -gt 160 -and $fur.B -lt 130) 'expected yellow fawn'
+            } finally { $dock.Dispose() }
+        }
+    }
+    Write-Output 'PASS transparent yellow fawn, status dot and scan feedback'
+
     # Compare the actual rendered content through the skill row on Kayle.
     # Only the bottom actions should differ between lobby and game.
     $renderPanel = $artType.GetMethod('Panel',$instance)
@@ -159,10 +181,12 @@ try {
                        [Drawing.Size]::new(3840,2160))) {
         $screen = [Drawing.Rectangle]::new([Drawing.Point]::Empty,$size)
         $scale = $panelScaleFor.Invoke($null,@($size,$maxHeight))
-        $bounds = $boundsFor.Invoke($null,@($size,$scale,$false,$maxHeight))
-        $button = $buttonFor.Invoke($null,@($size,$scale,$false,$false))
-        $main = $mainFor.Invoke($null,@($size,$scale,$false))
-        Assert-TideOverlay ($screen.Contains($bounds) -and $bounds.Contains($button) -and $bounds.Contains($main)) "six-held destiny panel at $size"
+        foreach ($dockLeft in @($false,$true)) {
+            $bounds = $boundsFor.Invoke($null,@($size,$scale,$false,$maxHeight,$dockLeft))
+            $button = $buttonFor.Invoke($null,@($size,$scale,$false,$false,$dockLeft))
+            $main = $mainFor.Invoke($null,@($size,$scale,$false,$dockLeft))
+            Assert-TideOverlay ($screen.Contains($bounds) -and $bounds.Contains($button) -and $bounds.Contains($main)) "six-held destiny panel at $size"
+        }
     }
     Write-Output "PASS destiny items for $($heroes.Count) heroes and full panel fit at five resolutions"
 } finally {
@@ -176,6 +200,17 @@ function Send-TidePreviewMouse($Form,[string]$Method,[int]$X,[int]$Y,[Windows.Fo
     $previewType.GetMethod($Method,$instance).Invoke($Form,@($eventArgs))
 }
 
+function Assert-TideCollapsedDock($Form,[int]$Page,$Corner,[single]$Scale) {
+    # Draw the collapsed preview off-screen without changing its hover state.
+    $frame = [Drawing.Bitmap]::new($Form.ClientSize.Width,$Form.ClientSize.Height)
+    $g = [Drawing.Graphics]::FromImage($frame)
+    try {
+        $previewType.GetMethod('Draw',$instance).Invoke($Form,@($g,$frame.Size,$Page,$false))
+        $fur = $frame.GetPixel(($Corner.X + [int](25*$Scale)),(54 + $Corner.Y + [int](30*$Scale)))
+        Assert-TideOverlay ($fur.R -gt 220 -and $fur.G -gt 160 -and $fur.B -lt 130) "missing yellow fawn in collapsed preview $Page"
+    } finally { $g.Dispose(); $frame.Dispose() }
+}
+
 function Test-TidePreview([string]$Mode,[bool]$Cards) {
     $options.cards = $Cards
     $form = $previewType.GetConstructors($instance)[0].Invoke(@($stats,$options,$Mode))
@@ -183,7 +218,7 @@ function Test-TidePreview([string]$Mode,[bool]$Cards) {
         $form.ClientSize = [Drawing.Size]::new(1280,774)
         $size = [Drawing.Size]::new($form.ClientSize.Width,($form.ClientSize.Height-54))
         $scale = [single]$scaleFor.Invoke($null,@($size))
-        $corner = $cornerFor.Invoke($null,@($size,$scale))
+        $corner = $cornerFor.Invoke($null,@($size,$scale,$options.dockLeft))
         $lobby = $Mode -eq 'lobby'
         $page = $previewType.GetField('page',$instance)
         $open = $previewType.GetField('open',$instance)
@@ -193,9 +228,10 @@ function Test-TidePreview([string]$Mode,[bool]$Cards) {
         if ($lobby) {
             Assert-TideOverlay (!$confirmed.GetValue($form) -and !$open.GetValue($form)) 'lobby starts collapsed without a champion'
         }
+        Assert-TideCollapsedDock $form $initialPage $corner $scale
         Send-TidePreviewMouse $form OnMouseMove ($corner.X+12) ($corner.Y+12) None
         Assert-TideOverlay ($open.GetValue($form)) "hover opens $Mode"
-        $button = $buttonFor.Invoke($null,@($size,$scale,$lobby,$lobby))
+        $button = $buttonFor.Invoke($null,@($size,$scale,$lobby,$lobby,$options.dockLeft))
         $x = $button.X + [int]($button.Width/2)
         $y = $button.Y + [int]($button.Height/2)
         Send-TidePreviewMouse $form OnMouseMove $x $y None
@@ -204,26 +240,31 @@ function Test-TidePreview([string]$Mode,[bool]$Cards) {
         Send-TidePreviewMouse $form OnMouseDown $x $y Left
         if ($lobby) {
             Assert-TideOverlay ($confirmed.GetValue($form) -and $page.GetValue($form) -eq 0) 'hero rescan confirms in place'
+            Assert-TideCollapsedDock $form 0 $corner $scale
         } elseif ($Cards) {
             Assert-TideOverlay ($page.GetValue($form) -eq 2) 'card rescan opens card preview'
+            Assert-TideCollapsedDock $form 2 $corner $scale
         } else {
             Assert-TideOverlay ($page.GetValue($form) -eq 1) 'card rescan disabled'
         }
         Assert-TideOverlay (!$form.Visible) 'preview must remain hidden'
         if (!$lobby -and !$Cards) {
-            $main = $mainFor.Invoke($null,@($size,$scale,$false))
+            $main = $mainFor.Invoke($null,@($size,$scale,$false,$options.dockLeft))
             Send-TidePreviewMouse $form OnMouseDown ($main.X+5) ($main.Y+5) Right
             Assert-TideOverlay (!$form.IsDisposed) 'main button ignores right click'
             Send-TidePreviewMouse $form OnMouseDown ($main.X+5) ($main.Y+5) Left
             Assert-TideOverlay $form.IsDisposed 'main button closes the preview with card labels off'
         }
-        Write-Output "PASS $Mode preview with cards=$Cards"
+        Write-Output "PASS $Mode preview with cards=$Cards dockLeft=$($options.dockLeft)"
     } finally { $form.Dispose() }
 }
 
 foreach ($cards in @($false,$true)) {
-    Test-TidePreview lobby $cards
-    Test-TidePreview panel $cards
+    foreach ($left in @($false,$true)) {
+        $options.dockLeft=$left
+        Test-TidePreview lobby $cards
+        Test-TidePreview panel $cards
+    }
 }
 
 # Feed the same samples that a finished screen read would produce. No timer,
@@ -425,6 +466,101 @@ try {
         Assert-TideOverlay ($null -eq $readHero.Invoke($session,$null)) 'end of game clears the confirmed hero'
     } finally { $layer.Dispose() }
     Write-Output 'PASS same-game hero and picks, revision handshake, manual removals, reset, HUD correction, lock and cleanup'
+
+    # A restored portrait can be corrected before the WebView echoes the original hero.
+    $sessionType.GetMethod('Save',$instance).Invoke($session,@('21',[string[]]@('3078','3262'),[string[]]@('3081')))
+    $heldMessages.Clear()
+    $layer=$layerType.GetConstructors($instance)[0].Invoke(@($stats,$post))
+    try {
+        $kind.SetValue($layer,2)
+        $layerType.GetField('HeldConfirmed',$instance).SetValue($layer,$onHeld)
+        $restored=$sessionCtor.Invoke(@($folder,$handle,123,[long]456))
+        $beginGame.Invoke($layer,@($handle,[long]100,$restored))
+        $sample.Invoke($layer,@('22'))
+        $sample.Invoke($layer,@('22'))
+        Send-TideSession '21' 1 1
+        Assert-TideOverlay (!$heldMessages.Count) 'do not send restored picks to a superseded champion'
+        Send-TideSession '22' 2 1
+        Send-TideSession '22' 2 1
+        Assert-TideOverlay ($heldMessages.Count -eq 1 -and $heldMessages[0] -eq '22/2/3078,3262') 'restore picks once at the corrected champion revision'
+        Send-TideSession '22' 4 1 @('3078','3262')
+        Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '22' -and ($savedHeld.GetValue($session) -join ',') -eq '3078,3262') 'persist corrected champion and restored picks'
+        Send-TideSession '22' 5 1 @('3262')
+        Send-TideSession '22' 4 1 @('3078','3262')
+        $record.Invoke($layer,@([string[]]@('3078','3081'),[long]1100))
+        Assert-TideOverlay ($heldMessages.Count -eq 1 -and $readHero.Invoke($session,$null) -eq '22' -and ($savedHeld.GetValue($session) -join ',') -eq '3262') 'manual removals before and after correction override stale echoes and HUD reads'
+    } finally { $layer.Dispose() }
+    Write-Output 'PASS HUD correction before same-game restore acknowledgement'
+
+    # Viego's possessed portrait may persist for many scans. A lobby swap
+    # is legitimate, but the in-game temporary portrait is not a swap.
+    $shouldRead=$layerType.GetMethod('ShouldReadHud',$instance)
+    $refresh=$layerType.GetMethod('BeginRefresh',$instance)
+    $clearLabels=$layerType.GetMethod('ClearLabels',$instance)
+    $later=@([long]::MaxValue)
+    $layer=$layerType.GetConstructors($instance)[0].Invoke(@($stats,$post))
+    try {
+        $kind.SetValue($layer,1)
+        $layerType.GetField('inLobby',$instance).SetValue($layer,$true)
+        foreach($id in '234','234','887','887'){$sample.Invoke($layer,@($id))}
+        Assert-TideOverlay ($shown.GetValue($layer) -eq '887') 'a lobby trade away from Viego is allowed'
+        foreach($id in '234','234'){$sample.Invoke($layer,@($id))}
+        $kind.SetValue($layer,2)
+        $beginGame.Invoke($layer,@($handle,[long]100,$session))
+        Send-TideSession '234' 1 1 @('3078')
+        $messages.Clear()
+        foreach($id in '887','887','22','22','887','887'){$sample.Invoke($layer,@($id))}
+        $clearLabels.Invoke($layer,$null)
+        $refresh.Invoke($layer,$null)
+        foreach($id in '887','887'){$sample.Invoke($layer,@($id))}
+        Assert-TideOverlay (!$messages.Count -and $shown.GetValue($layer) -eq '234' -and !$shouldRead.Invoke($layer,$later)) 'possession or refocus changed the lobby hero'
+        Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '234' -and ($savedHeld.GetValue($session) -join ',') -eq '3078') 'possession replaced the saved hero or picks'
+    } finally { $layer.Dispose() }
+
+    foreach($saved in '234','887'){
+        $sessionType.GetMethod('Save',$instance).Invoke($session,@($saved,[string[]]@('3078'),[string[]]@('3081')))
+        $layer=$layerType.GetConstructors($instance)[0].Invoke(@($stats,$post))
+        try {
+            $kind.SetValue($layer,2)
+            $beginGame.Invoke($layer,@($handle,[long]100,$session))
+            Send-TideSession $saved 1 1 @('3078')
+            $messages.Clear()
+            foreach($id in '887','887'){$sample.Invoke($layer,@($id))}
+            if($saved -eq '234'){
+                Assert-TideOverlay (!$messages.Count -and $shown.GetValue($layer) -eq '234') 'restart during possession lost Viego'
+                continue
+            }
+            Assert-TideOverlay ($shouldRead.Invoke($layer,$later)) 'restart during possession stopped checking for the real portrait'
+            foreach($id in '234','22','22','234'){$sample.Invoke($layer,@($id))}
+            Assert-TideOverlay (!$messages.Count -and $shown.GetValue($layer) -eq '887') 'isolated Viego or unrelated portraits must not override a confirmed hero'
+            $sample.Invoke($layer,@('234'))
+            Send-TideSession '234' 2 1 @('3078')
+            Assert-TideOverlay (($messages -join ',') -eq '234' -and !$shouldRead.Invoke($layer,$later)) 'two Viego frames should restore once and stop checking'
+            Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '234' -and ($savedHeld.GetValue($session) -join ',') -eq '3078') 'correcting a borrowed portrait lost picks'
+            Send-TideSession '22' 3 1 @('3078') $true
+            $refresh.Invoke($layer,$null)
+            foreach($id in '234','234'){$sample.Invoke($layer,@($id))}
+            Assert-TideOverlay ($shown.GetValue($layer) -eq '22' -and !$shouldRead.Invoke($layer,$later)) 'manual selection overrides Viego recovery'
+            $endGame.Invoke($layer,$null)
+        } finally { $layer.Dispose() }
+    }
+    $layer=$layerType.GetConstructors($instance)[0].Invoke(@($stats,$post))
+    try {
+        $kind.SetValue($layer,2)
+        $beginGame.Invoke($layer,@($handle,[long]100,$session))
+        foreach($id in '887','887'){$sample.Invoke($layer,@($id))}
+        for($i=0;$i -lt 12;$i++){$sample.Invoke($layer,@('887'))}
+        Assert-TideOverlay (!$shouldRead.Invoke($layer,$later)) 'recheck must be bounded'
+        $refresh.Invoke($layer,$null)
+        Assert-TideOverlay ($shouldRead.Invoke($layer,@([long]0)) -and $layerType.GetField('refreshRemaining',$instance).GetValue($layer) -gt 0) 'refresh should check the HUD and still read cards'
+        foreach($id in '234','234','887','887'){$sample.Invoke($layer,@($id))}
+        Assert-TideOverlay ($shown.GetValue($layer) -eq '234') 'manual rescan did not recover Viego'
+        $endGame.Invoke($layer,$null)
+        $beginGame.Invoke($layer,@($handle,[long]200,$session))
+        foreach($id in '887','887'){$sample.Invoke($layer,@($id))}
+        Assert-TideOverlay ($shown.GetValue($layer) -eq '887') 'Viego protection carried into the next game'
+    } finally { $layer.Dispose() }
+    Write-Output 'PASS Viego possession, trades, refocus, restart, recovery, card rescan, manual lock and next match'
 } finally {
     [IO.File]::Delete((Join-Path $folder 'session-hero.txt'))
     [IO.Directory]::Delete($folder)

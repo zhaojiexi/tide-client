@@ -29,6 +29,11 @@ namespace Tide
         private const int CardAttempts=4;
         private int refreshRemaining;
         private const int HeroAttempts=4;
+        private const string Viego="234";
+        // A cold start can catch Viego inside another champion. Count actual
+        // foreground samples, not seconds spent loading or tabbed out.
+        private const int BodyChecks=10;
+        private int viegoChecks;
         private int heroRemaining;
         private long lastLobbyHero;
         private RescanAction buttonAction;
@@ -157,6 +162,7 @@ namespace Tide
                 if(heroRemaining==0)CancelRefresh();
             }
             if(opt.panel && !value.panel){CancelRefresh();expanded=false;HideButtons();}
+            if(opt.dockLeft!=value.dockLeft){expanded=false;exitAt=0;HideButtons();}
             opt=value;
             bool pin=value.manual && data.Hero(value.hero)!=null;
             if(pin!=manual || (pin && current!=value.hero)){
@@ -164,7 +170,7 @@ namespace Tide
                 if(!pin && sessionHero!=null)sessionHero.Save(null);
                 ClearHeldCheck();
                 CancelRefresh();
-                candidateHero=null; confirmed=0; hudConfirmed=false; nextHud=nextScan=0;
+                candidateHero=null; confirmed=0; hudConfirmed=false; viegoChecks=0; nextHud=nextScan=0;
                 Status(pin?"本局已锁定 "+data.Hero(current)["name"]:"等待自动识别英雄");
             }
             SyncSession();
@@ -292,6 +298,12 @@ namespace Tide
         private void BeginRefresh()
         {
             epoch++;
+            // Keep scanning cards immediately. A previously accepted borrowed
+            // portrait can be corrected without resetting the match or picks.
+            if(kind==2 && !manual && current!=Viego){
+                viegoChecks=BodyChecks;
+                candidateHero=null;confirmed=0;nextHud=0;
+            }
             ClearHeldCheck();
             recovery.Suspend(opt.held);
             recovery.Trigger(clock.ElapsedMilliseconds,true);
@@ -385,6 +397,13 @@ namespace Tide
             if(feedbackUntil>0 && now>=feedbackUntil)CancelRefresh();
             PaintLabels();
             if(scanning)return;
+            // The left panel covers the team's portraits. Resume reading as
+            // soon as it collapses, including when the user requests a rescan.
+            if(mode==1 && opt.dockLeft && expanded && heroRemaining==0){
+                if(inLobby && now-lastLobbyHero<=5000)lastLobbyHero=now;
+                nextScan=0;
+                return;
+            }
             // The ordinary 480 ms cadence can miss an entire slot hover. Only
             // accelerate the bounded title checks, not a parked mouse or OCR.
             if(now<nextScan){
@@ -397,11 +416,15 @@ namespace Tide
             }
             // The player may have traded champions in the final seconds of draft.
             bool retry=heroRemaining>0;
-            bool hud=mode==2 && !manual && !hudConfirmed && (retry || now>=nextHud);
+            bool hud=mode==2 && ShouldReadHud(now);
             if(mode==2 && !opt.cards && !hud)return;
             if(hud)nextHud=now+(current==null?900:3500);
-            nextScan=now+(retry?300:mode==1?(seated==null?1250:480):(refreshRemaining>0?180:visible.Length>0?240:480));
+            nextScan=now+(retry?300:mode==1?(seated!=null && seated.Cards?240:480):(refreshRemaining>0?180:visible.Length>0?240:480));
             Scan(handle,area,mode,hud,epoch,opt.cards && !retry);
+        }
+        private bool ShouldReadHud(long now)
+        {
+            return !manual && (heroRemaining>0 || ((!hudConfirmed || viegoChecks>0) && now>=nextHud));
         }
         [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr h);
         private static SessionHero SessionFor(IntPtr window)
@@ -436,6 +459,11 @@ namespace Tide
                     }
                 }
             }
+            // A confirmed lobby choice or a same-game Viego cache is stronger
+            // evidence than the portrait displayed during possession.
+            candidateHero=null;confirmed=0;
+            hudConfirmed=current==Viego;
+            viegoChecks=cold && !hudConfirmed ? BodyChecks : 0;
             // A cold start clears unrelated browsing data. Even when the hero
             // already matches, resetSession increments both revisions exactly once.
             Status(current==null?"正在识别本局英雄":("已进入游戏 · "+data.Hero(current)["name"]),current,cold || restoringHeld!=null);
@@ -450,11 +478,13 @@ namespace Tide
         {
             if(sessionHero==null)return;
             if(restoringHeld!=null){
-                // Send once, after the hero/reset echo. A newer revision is the
-                // authoritative WebView result (including manual edits or reset).
-                if(!manual && opt.gameRevision==restoreGame && opt.sessionRevision==restoreRevision &&
+                // A corrected portrait can advance the revision before the first
+                // echo for that hero. After sending, respect edits and resets.
+                if(!manual && opt.gameRevision==restoreGame && opt.sessionRevision>=restoreRevision &&
+                   (!restoreSent || opt.sessionRevision==restoreRevision) &&
                    (opt.held==null || opt.held.Length==0) && restoringHeld.Length!=0){
                     if(!restoreSent && current==opt.hero && opt.enabled && opt.cards && HeldConfirmed!=null){
+                        restoreRevision=opt.sessionRevision;
                         restoreSent=true;
                         HeldConfirmed(current,restoringHeld,opt.sessionRevision);
                     }
@@ -471,7 +501,7 @@ namespace Tide
             if(sessionHero!=null){sessionHero.Save(null);sessionHero=null;}
             recovery.Reset();
             epoch++;opt.held=new string[0];opt.candidates=new string[0];opt.stage=0;opt.manual=false;
-            game=IntPtr.Zero;manual=false;current=null;inLobby=false;hudConfirmed=false;
+            game=IntPtr.Zero;manual=false;current=null;inLobby=false;hudConfirmed=false;viegoChecks=0;
             ClearLabels();HideAll();Status("本局结束，等待下一局",null,true);
         }
         private void Hover(long now)
@@ -481,8 +511,8 @@ namespace Tide
             string hero=PanelHero;
             int height=art.PanelHeight(hero,opt,kind==1);
             float s=LabelLayout.PanelScale(bounds.Size,height);
-            var hotspot=new Rectangle(LabelLayout.Corner(bounds.Size,s),new Size((int)(s*50),(int)(s*50)));
-            var wide=LabelLayout.PanelBounds(bounds.Size,s,hero==null,height);
+            var hotspot=new Rectangle(LabelLayout.Corner(bounds.Size,s,opt.dockLeft),new Size((int)Math.Ceiling(s*50),(int)Math.Ceiling(s*50)));
+            var wide=LabelLayout.PanelBounds(bounds.Size,s,hero==null,height,opt.dockLeft);
             if(hotspot.Contains(mouse) || (expanded && wide.Contains(mouse))){
                 if(!expanded && kind==2 && opt.cards && current!=null)recovery.Trigger(now,false);
                 expanded=true;exitAt=now+1000;
@@ -505,7 +535,7 @@ namespace Tide
         private LobbyResult ReadLobby(IntPtr window,Rectangle area,bool checkPlayer,bool forget,bool readTeam)
         {
             if(lobby==null)lobby=new LobbyReader(Program.SiteDirectory);
-            if(forget)lobby.ForgetPlayer();
+            if(forget)lobby.ForgetPlayer(true);
             var rects=LobbyReader.Areas(area.Size);
             var crops=new Bitmap[rects.Length];
             try {
@@ -513,7 +543,7 @@ namespace Tide
                 int mask=lobby.Probe(crops[0],crops[2],area.Size);
                 if(mask==0 && !checkPlayer)return new LobbyResult();
                 if(checkPlayer || (mask&1)!=0 || readTeam)crops[1]=Crop(window,area,rects[1]);
-                if((mask&2)!=0)crops[3]=Crop(window,area,rects[3]);
+                if((mask&2)!=0 || (readTeam && (mask&1)!=0))crops[3]=Crop(window,area,rects[3]);
                 return lobby.Read(crops,area.Size,checkPlayer,readTeam);
             } finally {foreach(var image in crops)if(image!=null)image.Dispose();}
         }
@@ -560,7 +590,7 @@ namespace Tide
                     bool first=candidateHero==null;
                     AcceptHeroSample(hudHero);
                     if(current!=previous){nextScan=0;PaintLabels();return;}
-                    if(candidateHero!=null && !hudConfirmed){
+                    if(candidateHero!=null && (!hudConfirmed || (viegoChecks>0 && candidateHero==Viego))){
                         nextHud=clock.ElapsedMilliseconds+240;
                         if(first && current==null){nextScan=nextHud;return;}
                     }
@@ -650,11 +680,14 @@ namespace Tide
                         }
                         lastLobby=clock.ElapsedMilliseconds;
                         seated=found;
-                        benchKey=string.Join(",",found.Team)+"/"+string.Join(",",found.Bench)+"/"+string.Join(";",found.Slots.Select(r=>r.ToString()));
+                        if(found.Cards)nextScan=Math.Min(nextScan,lastLobby+240);
+                        benchKey=string.Join(",",found.Team)+"/"+string.Join(",",found.Bench)+"/"+string.Join(";",found.Slots.Select(r=>r.ToString()))
+                            +"/"+string.Join(",",found.Choices)+"/"+string.Join(";",found.ChoiceSlots.Select(r=>r.ToString()));
                         AcceptHeroSample(found.Hero);
                         string hero=PanelHero;
                         string counts=readTeam ? "队伍 "+found.Team.Count(id=>data.Hero(id)!=null)+"/5 · "+
-                            (found.Cards?"选人卡 ":"备战席 ")+found.Bench.Count(id=>data.Hero(id)!=null)+" 位" : "选人中";
+                            (found.Cards?"选人卡 "+found.Choices.Count(id=>data.Hero(id)!=null)+" 位 · ":"")+
+                            "备战席 "+found.Bench.Count(id=>data.Hero(id)!=null)+" 位" : "选人中";
                         Status(counts+(hero!=null?" · "+data.Hero(hero)["name"]:" · 等待确认英雄"));
                     }
                 } else {
@@ -752,10 +785,31 @@ namespace Tide
         private bool ConfirmHero(string hero)
         {
             if(manual)return false;
+            if(kind==2){
+                // Never publish or persist a borrowed portrait. Lobby swaps and
+                // explicit manual selections still go through their usual paths.
+                if(current==Viego){
+                    hudConfirmed=true;viegoChecks=0;candidateHero=null;confirmed=0;
+                    return hero==Viego;
+                }
+                if(hudConfirmed){
+                    // Once confirmed, extra observations may recover Viego only.
+                    // A single frame of his portrait never changes the player.
+                    if(viegoChecks==0 || hero!=Viego){
+                        if(viegoChecks>0)viegoChecks--;
+                        candidateHero=null;confirmed=0;
+                        return false;
+                    }
+                }
+            }
             if(data.Hero(hero)==null){confirmed=0;candidateHero=null;return false;}
             if(candidateHero!=hero){candidateHero=hero;confirmed=1;return false;}
             if(++confirmed<2)return false;
-            if(kind==2)hudConfirmed=true;
+            if(kind==2){
+                hudConfirmed=true;
+                if(hero==Viego)viegoChecks=0;
+                else if(current!=hero)viegoChecks=BodyChecks;
+            }
             else lastLobbyHero=clock.ElapsedMilliseconds;
             if(current==hero)return true;
             ClearHeldCheck();current=hero;lastRendered=null;
@@ -805,9 +859,13 @@ namespace Tide
                 for(int i=0;i<Math.Min(seated.Slots.Length,seated.Bench.Length);i++){
                     string id=seated.Bench[i];if(data.Hero(id)==null)continue;
                     var slot=seated.Slots[i];
-                    float ratio=seated.Cards?s:Math.Min(2f,bounds.Width/1920f);
-                    using(var badge=art.Bench(id,seated.Cards,ratio))
-                        ShowTile(n++,badge,LabelLayout.AtSlot(slot,bounds.Size,badge.Size,seated.Cards));
+                    using(var badge=art.Bench(id,false,Math.Min(2f,bounds.Width/1920f)))
+                        ShowTile(n++,badge,LabelLayout.AtSlot(slot,bounds.Size,badge.Size,false));
+                }
+                for(int i=0;i<seated.Choices.Length;i++){
+                    string id=seated.Choices[i];if(data.Hero(id)==null)continue;
+                    using(var badge=art.Bench(id,true,s))
+                        ShowTile(n++,badge,LabelLayout.AtSlot(seated.ChoiceSlots[i],bounds.Size,badge.Size,true));
                 }
             }
             if(kind==2 && opt.cards && current!=null && misses==0 && visible.Length>=3){
@@ -825,8 +883,8 @@ namespace Tide
             }
             s=LabelLayout.PanelScale(bounds.Size,art.PanelHeight(hero,opt,kind==1));
             if(opt.panel) {
-                using(var panel=expanded?art.Panel(hero,opt,s,kind==1,feedback):art.Dock(hero,s,feedback))
-                    ShowTile(n++,panel,expanded?LabelLayout.PanelAt(bounds.Size,s,panel.Width):LabelLayout.DockAt(bounds.Size,s,panel.Width));
+                using(var panel=expanded?art.Panel(hero,opt,s,kind==1,feedback):art.Dock(s,opt.dockLeft,feedback))
+                    ShowTile(n++,panel,LabelLayout.PanelAt(bounds.Size,s,panel.Width,opt.dockLeft));
             }
             var action=LabelLayout.ActionFor(kind==1,waiting,opt);
             if(opt.panel && expanded && action!=RescanAction.None){
@@ -836,7 +894,7 @@ namespace Tide
                 }
                 buttonAction=action;
                 rescanButton.AccessibleName=action==RescanAction.Hero?"重新识别本局英雄":"重新识别当前海克斯卡牌";
-                Point location=LabelLayout.RescanAt(bounds.Size,s,waiting,kind==1).Location;
+                Point location=LabelLayout.RescanAt(bounds.Size,s,waiting,kind==1,opt.dockLeft).Location;
                 location.Offset(bounds.Location);
                 using(var button=OverlayArt.RescanTile(s))rescanButton.Present(button,location);
             } else {
@@ -848,7 +906,7 @@ namespace Tide
                     mainButton=new OverlayButton{AccessibleName="打开潮汐海斗主界面"};
                     mainButton.MouseClick+=RequestMain;
                 }
-                Point location=LabelLayout.MainAt(bounds.Size,s,waiting).Location;
+                Point location=LabelLayout.MainAt(bounds.Size,s,waiting,opt.dockLeft).Location;
                 location.Offset(bounds.Location);
                 using(var button=OverlayArt.MainTile(s))mainButton.Present(button,location);
             } else if(mainButton!=null && mainButton.Visible)mainButton.Hide();

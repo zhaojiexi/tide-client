@@ -294,7 +294,8 @@ dialog .search input { height:40px; }
 .overlay-toggle input:checked:before { transform:translateX(16px); background:#102836; }
 .overlay-toggle input:disabled { opacity:.45; cursor:default; }
 .overlay-controls p { margin-top:8px; color:var(--muted); font-size:13px; line-height:1.65; }
-.overlay-options { gap:25px; margin-top:13px; color:var(--soft); font-size:13px; }
+.overlay-options { flex-wrap:wrap; justify-content:space-between; gap:10px 16px; margin-top:13px; color:var(--soft); font-size:13px; }
+.overlay-options .checkline { white-space:nowrap; }
 .overlay-state { padding-top:15px; border-top:1px solid #2a394d; color:var(--muted); align-items:flex-start; font-size:13px; }
 .overlay-state>span:first-child { flex:none; }
 #overlay-status { color:var(--light); text-align:right; overflow-wrap:anywhere; margin-left:auto; }

@@ -629,6 +629,13 @@ namespace Tide
                     result.defaultOn=live.checked;
                     result.browseKeepsAuto=get('[data-do=heroMode][aria-pressed=true]').dataset.value==='auto';
                     result.noBanner=!get('.overlay-warning');
+                    const dock=get('[data-overlay=dockLeft]');
+                    result.defaultRight=!dock.checked && overlay.dockLeft===false;
+                    dock.click();
+                    result.dockLeft=dock.checked && overlay.dockLeft && localStorage.getItem('overlayDockLeft')==='true';
+                    dock.click();
+                    result.dockRight=!dock.checked && !overlay.dockLeft && localStorage.getItem('overlayDockLeft')==='false';
+                    localStorage.removeItem('overlayDockLeft');
                     live.click();
                     result.rememberOff=!live.checked && localStorage.getItem('overlayEnabled')==='false';
                     live.click();

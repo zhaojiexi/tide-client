@@ -21,6 +21,8 @@ namespace Tide
         internal readonly string[] Team = new string[LobbyReader.TeamSize];
         internal string[] Bench = new string[0];
         internal Rectangle[] Slots = new Rectangle[0];
+        internal string[] Choices = new string[0];
+        internal Rectangle[] ChoiceSlots = new Rectangle[0];
         internal bool Active, Cards;
     }
 
@@ -88,7 +90,7 @@ namespace Tide
         internal static Rectangle TeamSlot(Size s, int row) { return Box(s, 85, 160 + 120*row, 171, 246 + 120*row); }
         private static Rectangle Local(Rectangle r, Rectangle area) { r.Offset(-area.X, -area.Y); return r; }
 
-        // Bit 0 requests the team column, bit 1 the opening cards' caption strip.
+        // Bit 0 signals a bench, bit 1 the opening prompt. Either can appear first.
         internal int Probe(Bitmap top, Bitmap title, Size client)
         {
             if (portraits.Count == 0 || client.Width < 640 || client.Height < 360) return 0;
@@ -119,6 +121,7 @@ namespace Tide
 
         private bool IsPrompt(Pixels p)
         {
+            p.BrightenCaption();
             Rectangle r = p.Bounds;
             if (!p.IsText(r, false)) return false;
             string s = text.Read(p, r, 1, false);
@@ -128,11 +131,12 @@ namespace Tide
 
         // Called only by the capture worker. A user retry must also reconsider
         // an unchanged portrait or name which previously failed to match.
-        internal void ForgetPlayer()
+        internal void ForgetPlayer(bool all=false)
         {
             playerMiss.Reset();
-            Array.Clear(cache, 10, TeamSize);
-            text.ForgetPlayer();
+            if(all)Array.Clear(cache,0,cache.Length);
+            else Array.Clear(cache, 10, TeamSize);
+            text.ForgetPlayer(all);
         }
 
         internal LobbyResult Read(Bitmap[] crops, Size client,bool checkPlayer=false,bool readTeam=true)
@@ -142,18 +146,6 @@ namespace Tide
             Rectangle[] a = Areas(client);
             var ids = new List<string>();
             var slots = new List<Rectangle>();
-            bool opening = crops.Length > 3 && Fits(crops[2], a[2]) && Fits(crops[3], a[3]) && IsPrompt(new Pixels(crops[2]));
-            if (crops.Length > 1 && Fits(crops[1],a[1]) && (!opening || checkPlayer || readTeam))
-                ReadTeam(new Pixels(crops[1]),a[1],client,result,readTeam,!opening || checkPlayer);
-            if (opening)
-            {
-                ReadCards(new Pixels(crops[3]), a[3], client, ids, slots);
-                // A choice is a candidate, never evidence of the selected hero.
-                result.Active = result.Cards = true;
-                result.Bench = ids.ToArray();
-                result.Slots = slots.ToArray();
-                return result;
-            }
             bool marker = false;
             if (crops.Length > 0 && Fits(crops[0], a[0]))
             {
@@ -168,8 +160,18 @@ namespace Tide
                     slots.Add(box);
                 }
             }
+            // Top portraits are already visible behind the opening animation.
+            // Keep them independent of the big choice cards and the player's row.
+            if (crops.Length > 3 && Fits(crops[3],a[3]))
+            {
+                bool prompt=Fits(crops[2],a[2]) && IsPrompt(new Pixels(crops[2]));
+                if(prompt || marker || ids.Count>0)
+                    ReadCards(new Pixels(crops[3]),a[3],client,prompt,result);
+            }
+            if (crops.Length > 1 && Fits(crops[1],a[1]) && (!result.Cards || checkPlayer || readTeam))
+                ReadTeam(new Pixels(crops[1]),a[1],client,result,readTeam,!result.Cards || checkPlayer);
             int chosen = Array.FindAll(result.Team,id=>id!=null).Length;
-            result.Active = result.Hero != null || ids.Count >= 2 || chosen >= 2 || (marker && ids.Count + chosen > 0);
+            result.Active = result.Cards || result.Hero != null || ids.Count >= 2 || chosen >= 2 || (marker && ids.Count + chosen > 0);
             if (result.Active)
             {
                 result.Bench = ids.ToArray();
@@ -223,10 +225,29 @@ namespace Tide
             return name.Length >= 2 && labels.TryGetValue(name, out id) ? id : null;
         }
 
-        private void ReadCards(Pixels p, Rectangle area, Size client, List<string> ids, List<Rectangle> slots)
+        private void ReadCards(Pixels p, Rectangle area, Size client, bool prompt, LobbyResult result)
         {
+            result.Cards=prompt;
+            p.BrightenCaption();
             var spans = p.CaptionSpans();
-            if (spans.Count < 2 || spans.Count > 3) return;
+            if (spans.Count < (prompt ? 1 : 2) || spans.Count > 3) return;
+            // Before the heading fades in, require a full two/three-card layout
+            // and two distinct exact names. A lone caption needs the heading.
+            if(!prompt || spans.Count==1)
+            {
+                // In a 1280-wide client, the possible offsets from center
+                // are ±108 for two cards and -216, 0, 216 for three.
+                double unit=client.Width*108.0/1280;
+                for(int i=0;i<spans.Count;i++)
+                {
+                    double cx=area.X+spans[i].X+spans[i].Width*.5;
+                    double step=(cx-client.Width*.5)/unit;
+                    double expected=spans.Count==1 ? Math.Round(step) : 2*i-spans.Count+1;
+                    if(Math.Abs(expected)>2 || Math.Abs(step-expected)>.15)return;
+                }
+            }
+            var ids=new List<string>();
+            var slots=new List<Rectangle>();
             for (int i = 0; i < spans.Count; i++)
             {
                 Rectangle span = spans[i];
@@ -234,11 +255,11 @@ namespace Tide
                 // Some small glyphs are clearer before enlargement.
                 if (id == null && span.Height < 90)
                     id = CardId(text.Read(p, span, i + 6, false));
-                if (id == null)
+                for (int mask=TextReader.LightCaption; id==null && mask<=TextReader.ThinCaption; mask+=3)
                 {
-                    // Bright outlines can join adjacent strokes. Retry with a
-                    // lighter mask, rejecting suffixes of a wider caption.
-                    string title = text.Read(p, span, TextReader.LightCaption + i, false);
+                    // Bright outlines can join strokes (e.g. 王 misread as 干).
+                    // Thin them progressively, still requiring a complete label.
+                    string title = text.Read(p, span, mask + i, false);
                     if (2*span.Width <= title.Length*span.Height) id = CardId(title);
                 }
                 if (id == null)
@@ -261,6 +282,10 @@ namespace Tide
                 slots.Add(Rectangle.FromLTRB(cx - half, 270 * client.Height / 1080,
                                              cx + half, 718 * client.Height / 1080));
             }
+            if(!prompt && ids.Count<2)return;
+            result.Cards=true;
+            result.Choices=ids.ToArray();
+            result.ChoiceSlots=slots.ToArray();
         }
 
         [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
@@ -331,7 +356,7 @@ namespace Tide
             internal string Id;
         }
 
-        private static bool Normalize(float[] v)
+        private static bool Normalize(float[] v,bool faded=false)
         {
             float r = 0, g = 0, b = 0;
             for (int i = 0; i < v.Length; i += 3) { r += v[i]; g += v[i+1]; b += v[i+2]; }
@@ -342,13 +367,13 @@ namespace Tide
                 v[i] -= r; v[i+1] -= g; v[i+2] -= b;
                 power += v[i]*v[i] + v[i+1]*v[i+1] + v[i+2]*v[i+2];
             }
-            if (power < 81 * v.Length) return false;
+            if (power < (faded ? 12 : 81) * v.Length) return false;
             float inverse = (float)(1 / Math.Sqrt(power));
             for (int i = 0; i < v.Length; i++) v[i] *= inverse;
             return true;
         }
 
-        private static bool Sample(Pixels p, double cx, double cy, double width, double height, float[] v)
+        private static bool Sample(Pixels p, double cx, double cy, double width, double height, float[] v,bool faded=false)
         {
             double dx = width / Grid, dy = height / Grid;
             int n = 0;
@@ -364,7 +389,7 @@ namespace Tide
                 v[n++] = ((a>>8 & 255)+(b>>8 & 255)+(c>>8 & 255)+(d>>8 & 255))*.25f;
                 v[n++] = ((a & 255)+(b & 255)+(c & 255)+(d & 255))*.25f;
             }
-            return Normalize(v);
+            return Normalize(v,faded);
         }
 
         private void Score(float[] v, float[] scores)
@@ -408,7 +433,10 @@ namespace Tide
             Cache item = cache[slot] = new Cache { Signature = sig };
             var v = new float[samples.Length*3];
             double x = r.X + r.Width*.5, y = r.Y + r.Height*.5;
-            if (!Sample(p, x, y, r.Width*.84, r.Height*.84, v)) return null;
+            // During the fade, weak contrast can still preserve all edges.
+            // Only retry fixed bench slots and require a clear winner below.
+            bool faded=!Sample(p, x, y, r.Width*.84, r.Height*.84, v);
+            if(faded && (slot>=10 || !Sample(p,x,y,r.Width*.84,r.Height*.84,v,true)))return null;
             var scores = new float[portraits.Count];
             Score(v, scores);
             string strong = Winner(scores, .86f, .13f);
@@ -421,12 +449,15 @@ namespace Tide
                     for (int dx = -1; dx <= 1; dx++)
                     {
                         if (dx == 0 && dy == 0) continue;
-                        if (Sample(p, x + dx*r.Width*.048, y + dy*r.Height*.048, r.Width*.84, r.Height*.84, v))
+                        if (Sample(p, x + dx*r.Width*.048, y + dy*r.Height*.048, r.Width*.84, r.Height*.84, v,faded))
                             Score(v, scores);
                     }
-                item.Id = Winner(scores, .77f, .11f);
+                item.Id = faded ? Winner(scores,.84f,.13f) : Winner(scores,.77f,.11f);
             }
-            if (item.Id != null || slot >= 10) return item.Id;
+            if (slot >= 10 || (item.Id != null && Winner(scores, .82f, .11f) != null)) return item.Id;
+            // A weak center match can be a different champion when displaced.
+            // Only keep it if it still wins after comparing all offsets.
+            string provisional = item.Id;
 
             // A vertically shifted bench portrait can score poorly at the
             // center even when its facial detail is intact. Retry the tight
@@ -434,7 +465,42 @@ namespace Tide
             for (int dy = -1; dy <= 1; dy += 2)
                 if (Sample(p, x, y + dy*r.Height/16.0, r.Width*.57, r.Height*.57, v))
                     Score(v, scores);
-            return item.Id = Winner(scores, .82f, .13f);
+            item.Id = Winner(scores, .82f, .13f);
+            if (item.Id != null) return item.Id;
+
+            // At 720p the coarse step is already 2.3 pixels. A one-pixel
+            // rounding shift can move fine facial detail between samples.
+            // Only retry unresolved bench slots and keep all competing scores.
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                    if ((dx != 0 || dy != 0) && Sample(p, x + dx, y + dy, r.Width*.84, r.Height*.84, v,faded))
+                        Score(v, scores);
+            item.Id = Winner(scores, .82f, .13f);
+            if(item.Id!=null)return item.Id;
+
+            // Some client portraits are cropped closer than the bundled art.
+            // Sample the full slot without reducing edge or uniqueness checks.
+            int step=Math.Max(1,(int)Math.Round(r.Width/24.0));
+            for(int dy=-1;dy<=1;dy++)
+                for(int dx=-1;dx<=1;dx++)
+                    if(Sample(p,x+dx*step,y+dy*step,r.Width,r.Height,v,faded))Score(v,scores);
+            item.Id=Winner(scores,.84f,.13f);
+            if (item.Id != null) return item.Id;
+
+            // Some bench portraits sit well above or below center. The 84%
+            // sample reaches 16.54 pixels from center on a 48px tile, so even
+            // the largest offset stays within the fingerprinted slot.
+            // A bright rim can mask a faded face in the center contrast test.
+            // Allow dim samples here but require a strong, distinct winner.
+            for (int dy = -7; dy <= 7; dy++)
+            {
+                if (Math.Abs(dy) < 4) continue;
+                for (int dx = -1; dx <= 1; dx++)
+                    if (Sample(p, x + dx*r.Width/48.0, y + dy*r.Height/48.0, r.Width*.84, r.Height*.84, v, true))
+                        Score(v, scores);
+            }
+            if (provisional != null && Winner(scores, .77f, .11f) == provisional) return item.Id = provisional;
+            return item.Id = Winner(scores, .86f, .13f);
         }
 
         private sealed class Pixels
@@ -507,6 +573,24 @@ namespace Tide
                 return ink > 0 && outside*5 < ink;
             }
 
+            // The prompt and title strips fade in with the opening animation.
+            // Scale their local copies only, ignoring isolated bright pixels.
+            internal void BrightenCaption()
+            {
+                var levels=new int[256];
+                foreach(int color in Data)levels[(color>>8)&255]++;
+                int left=Math.Max(8,Data.Length/200), peak=255;
+                while(peak>0 && (left-=levels[peak])>0)peak--;
+                if(peak<72 || peak>=210)return;
+                var lut=new int[256];
+                for(int i=0;i<256;i++)lut[i]=Math.Min(255,i*235/peak);
+                for(int i=0;i<Data.Length;i++)
+                {
+                    int c=Data[i];
+                    Data[i]=(lut[c>>16&255]<<16) | (lut[c>>8&255]<<8) | lut[c&255];
+                }
+            }
+
             // Group bright letter columns by the much larger inter-card gap.
             internal List<Rectangle> CaptionSpans()
             {
@@ -545,8 +629,13 @@ namespace Tide
             // Marker, prompt, player, three sets of opening captions, team rows,
             // then the lighter caption masks (independent from the team cache).
             internal const int LightCaption = 12 + TeamSize;
-            private readonly Cache[] prior = new Cache[LightCaption + 3];
-            internal void ForgetPlayer() { prior[2]=null; Array.Clear(prior,12,TeamSize); }
+            internal const int ThinCaption = LightCaption + 3;
+            private readonly Cache[] prior = new Cache[ThinCaption + 3];
+            internal void ForgetPlayer(bool all)
+            {
+                if(all){Array.Clear(prior,0,prior.Length);return;}
+                prior[2]=null; Array.Clear(prior,12,TeamSize);
+            }
 
             internal TextReader()
             {
@@ -557,7 +646,8 @@ namespace Tide
             internal string Read(Pixels p, Rectangle r, int index, bool gold)
             {
                 if (engine == null) return "";
-                bool light = index >= LightCaption;
+                int cutoff = index >= ThinCaption ? 278 : index >= LightCaption ? 244 : 216;
+                int threshold = index >= ThinCaption ? 210 : index >= LightCaption ? 180 : 145;
                 bool team = index >= 12 && index < LightCaption;
                 ulong h = (ulong)(r.Width*65536 + r.Height);
                 for (int y = r.Top; y < r.Bottom; y++)
@@ -565,7 +655,7 @@ namespace Tide
                     {
                         int c = p.Data[y*p.W + x];
                         int v = gold ? c>>16 & 255 : c>>8 & 255;
-                        h = unchecked((h ^ (v > (light ? 180 : 145) ? 1UL : 0UL)) * 1099511628211UL);
+                        h = unchecked((h ^ (v > threshold ? 1UL : 0UL)) * 1099511628211UL);
                     }
                 Cache hit = prior[index];
                 if (hit != null && hit.Signature == h) return hit.Id;
@@ -588,7 +678,7 @@ namespace Tide
                                 (p.Data[bottom*p.W+right] >> channel & 255)*sx;
                         int v = (a*(scale-sy) + b*sy)/(scale*scale);
                         int offset = (y+12)*w+x+12;
-                        image[offset] = (byte)Math.Max(0, Math.Min(255, ((light ? 244 : 216)-v)*2));
+                        image[offset] = (byte)Math.Max(0, Math.Min(255, (cutoff-v)*2));
                         if (repeat) image[offset+width] = image[offset];
                     }
                 try
@@ -713,19 +803,27 @@ namespace Tide
             }
             string strong = Winner(scores, .86f, .14f);
             if (strong != null) return strong;
-            foreach (Ring ring in shortlist)
+            // Small portraits can fall between the first offsets. Refine
+            // only unresolved circles, retaining scores for all other heroes.
+            for(int pass=0;pass<2;pass++)
             {
-                double side = 1.62 * ring.R * step;
-                for (int dy = -1; dy <= 1; dy++)
-                    for (int dx = -1; dx <= 1; dx++)
-                    {
-                        double x = (ring.X + .5 + dx*ring.R*.108)*step;
-                        double y = (ring.Y + .5 + dy*ring.R*.108)*step;
-                        if (Sample(p, x, y, side, side, v)) Score(v, scores);
-                    }
+                foreach (Ring ring in shortlist)
+                {
+                    double side = (pass==0 ? 1.62 : 1.66) * ring.R * step;
+                    double offset = ring.R * (pass==0 ? .108 : .08);
+                    for (int dy = -1; dy <= 1; dy++)
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            if(pass==1 && dx==0 && dy==0)continue;
+                            double x = (ring.X + .5 + dx*offset)*step;
+                            double y = (ring.Y + .5 + dy*offset)*step;
+                            if (Sample(p, x, y, side, side, v)) Score(v, scores);
+                        }
+                }
+                string winner=pass==0 ? Winner(scores,.82f,.13f) : Winner(scores,.86f,.14f);
+                if(winner!=null)return winner;
             }
-            // Many more candidate locations than a fixed slot: prefer a miss.
-            return Winner(scores, .82f, .13f);
+            return null;
         }
     }
 }

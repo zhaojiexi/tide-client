@@ -641,6 +641,16 @@ namespace Tide
             return ink>=24 ? tile : null;
         }
 
+        private string ReadRawKey(Bitmap band,Rectangle crop,int zoom,Stopwatch elapsed)
+        {
+            const int budget=260;
+            if(elapsed.ElapsedMilliseconds>=budget)return null;
+            var tile=RawTitle(band,crop,zoom);
+            int remaining=budget-(int)elapsed.ElapsedMilliseconds;
+            if(tile==null || remaining<=0)return null;
+            return ReadKey(ReadText(tile,1,remaining,crop.Width*zoom,crop.Height*zoom)[0]);
+        }
+
         private void RecoverTitles(Bitmap band,Size client,string[] ids)
         {
             var elapsed=Stopwatch.StartNew();
@@ -650,18 +660,26 @@ namespace Tide
             int width=(int)Math.Round(h*.26), height=(int)Math.Round(h/24.0);
             int top=(int)Math.Round(h*.393)-region.Top;
             var original=new HashSet<string>(ids);
+            bool retryShortNames=ids.Count(id=>!String.IsNullOrEmpty(id))>=2;
             for(int i=0;i<ids.Length;i++){
                 int bit=1<<i;
                 bool uncertain=(tentativeSlots&bit)!=0;
                 if(!uncertain && !String.IsNullOrEmpty(ids[i]))continue;
                 try{
                     int left=centers[i].X-region.Left-width/2;
-                    var tile=RawTitle(band,new Rectangle(left,top,width,height),zoom);
-                    if(tile==null)continue;
-                    int remaining=260-(int)elapsed.ElapsedMilliseconds;
-                    if(remaining<=0)break;
-                    string key=ReadKey(ReadText(tile,1,remaining,width*zoom,height*zoom)[0]),id;
-                    if(!titles.TryGetValue(key,out id) || id=="" || IsPentakillId(id))continue;
+                    var crop=new Rectangle(left,top,width,height);
+                    string key=ReadRawKey(band,crop,zoom,elapsed),id;
+                    if(key==null)continue;
+                    if(!titles.TryGetValue(key,out id)){
+                        // Short names can vanish at one scale and share artwork
+                        // with a different card. Require two matching full names
+                        // from the original pixels within the same OCR budget.
+                        if(!retryShortNames)continue;
+                        key=ReadRawKey(band,crop,zoom>1 ? zoom-1 : 2,elapsed);
+                        if(key==null || key.Length!=2 || !titles.TryGetValue(key,out id))continue;
+                        if(ReadRawKey(band,crop,zoom>1 ? zoom+1 : 3,elapsed)!=key)continue;
+                    }
+                    if(id=="" || IsPentakillId(id))continue;
                     if(!String.IsNullOrEmpty(ids[i])){
                         if(id!=ids[i])continue;
                     }else{
