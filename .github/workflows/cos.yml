@@ -1,6 +1,12 @@
 name: Sync Tencent COS
 
 on:
+  workflow_call:
+    secrets:
+      TIDE_COS_SECRET_ID:
+        required: true
+      TIDE_COS_SECRET_KEY:
+        required: true
   release:
     types: [published]
   schedule:

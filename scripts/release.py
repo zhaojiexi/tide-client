@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OWNER = "zhaojiexi"
 REPOSITORY = f"{OWNER}/tide-client"
 REPO = f"/repos/{REPOSITORY}"
+WORKFLOW = ".github/workflows/release.yml"
 ASSET = "TideMayhem-win-x64.exe"
 UPDATE = "tide-update.json"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
@@ -91,6 +92,10 @@ def local_build():
 
 
 def credential():
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        token = os.environ.get("GITHUB_TOKEN", "")
+        require(re.fullmatch(r"[!-~]+", token), "云端发布需要 GitHub Actions 的 GITHUB_TOKEN。")
+        return token
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
         prompt = f"protocol=https\nhost=github.com\nusername={OWNER}\n\n".encode("ascii")
@@ -136,6 +141,42 @@ class GitHub:
             time.sleep(2 ** attempt)
 
 
+def verify_publisher(api, head):
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        require(api.request("GET", "/user")["login"].lower() == OWNER, "登录账号与仓库所有者不符。")
+        return
+
+    # The Actions token identifies an installation. Check the user who dispatched
+    # the run and the user who requested this attempt against GitHub's own record.
+    expected = {
+        "GITHUB_REPOSITORY": REPOSITORY,
+        "GITHUB_WORKFLOW_REF": f"{REPOSITORY}/{WORKFLOW}@refs/heads/main",
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_ACTOR": OWNER,
+        "GITHUB_TRIGGERING_ACTOR": OWNER,
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_SHA": head,
+        "GITHUB_JOB": "publish",
+        "TIDE_PUBLISH": "true",
+    }
+    for key, value in expected.items():
+        require(os.environ.get(key) == value, f"云端发布条件不符，请核对 {key}。")
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    require(re.fullmatch(r"[1-9][0-9]*", run_id) and re.fullmatch(r"[1-9][0-9]*", attempt),
+            "无法确认 GitHub Actions 运行编号。")
+    run = api.request("GET", f"{REPO}/actions/runs/{run_id}")
+    require(str(run.get("id")) == run_id and str(run.get("run_attempt")) == attempt
+            and run.get("status") == "in_progress" and run.get("event") == "workflow_dispatch"
+            and run.get("path") in (WORKFLOW, WORKFLOW + "@main", WORKFLOW + "@refs/heads/main")
+            and run.get("head_branch") == "main" and run.get("head_sha") == head
+            and (run.get("repository") or {}).get("full_name") == REPOSITORY
+            and (run.get("head_repository") or {}).get("full_name") == REPOSITORY
+            and (run.get("actor") or {}).get("login") == OWNER
+            and (run.get("triggering_actor") or {}).get("login") == OWNER,
+            "GitHub 未确认仓库所有者手动发起的当前主分支发布任务。")
+
+
 def verify_target(api, tag, head):
     require(api.request("GET", REPO + "/git/ref/heads/main")["object"]["sha"] == head,
             "远端 main 与本地提交不一致。")
@@ -171,7 +212,7 @@ def check_asset(asset, name, data):
 
 def publish(api, version, head, files, notes):
     tag = "v" + version
-    require(api.request("GET", "/user")["login"].lower() == OWNER, "登录账号与仓库所有者不符。")
+    verify_publisher(api, head)
     require(api.request("GET", REPO)["full_name"].lower() == REPOSITORY, "远端仓库名称不符。")
     verify_target(api, tag, head)
     draft = find_draft(api, tag)
@@ -222,11 +263,13 @@ def main():
     args = parser.parse_args()
     head = git_head()
     version, files = local_build()
-    notes = args.notes_file.read_text(encoding="utf-8-sig").strip() if args.notes_file else "潮汐海斗 v" + version
-    require(notes, "发布说明为空。")
+    notes = args.notes_file.read_text(encoding="utf-8-sig") if args.notes_file else ""
+    if args.publish:
+        require(notes.partition("\n")[0].rstrip() in (f"## 潮汐海斗 {version}", f"## 潮汐海斗 v{version}"),
+                f"正式发布需要 --notes-file，首行应为「## 潮汐海斗 {version}」。")
     print(f"本地检查通过 v{version} · {head[:12]} · SHA-256 {sha256(files[ASSET])}")
     if args.publish:
-        publish(GitHub(credential()), version, head, files, notes)
+        publish(GitHub(credential()), version, head, files, notes.strip())
 
 
 if __name__ == "__main__":

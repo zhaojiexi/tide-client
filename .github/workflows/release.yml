@@ -1,0 +1,103 @@
+name: Release Tide
+run-name: "${{ inputs.publish && '正式发布' || '只做试运行' }} · ${{ github.ref_name }} · ${{ github.actor }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "正式发布到 GitHub 并同步腾讯云（不勾选只做试运行）"
+        type: boolean
+        default: false
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tide-signing
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: powershell
+
+env:
+  PYTHONUTF8: '1'
+
+jobs:
+  check:
+    name: 试运行 · 签名和验签
+    if: >-
+      inputs.publish == false && github.repository == 'zhaojiexi/tide-client' &&
+      github.ref == 'refs/heads/main' && github.actor == 'zhaojiexi' &&
+      github.triggering_actor == 'zhaojiexi'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    environment: tide-release
+    permissions:
+      contents: read
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - &python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - &build
+        name: 核对提交、构建并测试
+        run: |
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'main changed after dispatch. Start a new run.' }
+          python -m unittest discover -s tests -p 'test_release*.py'
+          if ($LASTEXITCODE) { throw 'Release tests failed.' }
+          .\scripts\ci-check.ps1 -Build
+      - &sign
+        name: 使用受保护环境的发布身份签名
+        env:
+          TIDE_SIGNING_KEY: ${{ secrets.TIDE_SIGNING_KEY }}
+        run: .\scripts\sign.ps1 -FromGitHub
+      - &verify
+        name: 使用客户端内置公钥验签并校验 ZIP
+        run: |
+          .\scripts\ci-check.ps1 -Verify
+          python scripts/release.py
+      - name: 试运行完成
+        run: |
+          'Dry run passed. No release, artifact, tag or COS upload.' >> $env:GITHUB_STEP_SUMMARY
+
+  publish:
+    name: 正式发布 · GitHub Releases
+    if: >-
+      inputs.publish && github.repository == 'zhaojiexi/tide-client' &&
+      github.ref == 'refs/heads/main' && github.actor == 'zhaojiexi' &&
+      github.triggering_actor == 'zhaojiexi'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    environment: tide-release
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - *checkout
+      - *python
+      - *build
+      - *sign
+      - *verify
+      - name: 发布已核对的主分支版本
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TIDE_PUBLISH: ${{ inputs.publish }}
+        run: python scripts/release.py --notes-file RELEASE-NOTES.md --publish
+
+  mirror:
+    name: 同步腾讯云
+    needs: publish
+    if: inputs.publish && needs.publish.result == 'success'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/cos.yml
+    secrets:
+      TIDE_COS_SECRET_ID: ${{ secrets.TIDE_COS_SECRET_ID }}
+      TIDE_COS_SECRET_KEY: ${{ secrets.TIDE_COS_SECRET_KEY }}

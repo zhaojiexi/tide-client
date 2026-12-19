@@ -1,5 +1,8 @@
-[CmdletBinding()]
-param([switch]$Initialize)
+[CmdletBinding(DefaultParameterSetName='Local')]
+param(
+    [Parameter(ParameterSetName='Local')][switch]$Initialize,
+    [Parameter(Mandatory,ParameterSetName='Actions')][switch]$FromGitHub
+)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.Security
@@ -23,8 +26,30 @@ try {
         Write-Output 'Initialized a user-protected release key and exported only its public part.'
         return
     }
-    if (-not (Test-Path -LiteralPath $secret)) { throw 'Use the original Windows publisher account to sign this release.' }
-    $rsa.ImportCspBlob([Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($secret), $null, 'CurrentUser'))
+    $blob = $null
+    try {
+        if ($FromGitHub) {
+            if ($env:GITHUB_ACTIONS -cne 'true' -or
+                $env:GITHUB_WORKFLOW_REF -cne 'zhaojiexi/tide-client/.github/workflows/release.yml@refs/heads/main' -or
+                $env:GITHUB_REPOSITORY -cne 'zhaojiexi/tide-client' -or $env:GITHUB_REF -cne 'refs/heads/main' -or
+                $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_ACTOR -cne 'zhaojiexi' -or
+                $env:GITHUB_TRIGGERING_ACTOR -cne 'zhaojiexi' -or $env:GITHUB_JOB -cnotin @('check','publish')) {
+                throw 'Signing requires the owner-approved manual release workflow on main.'
+            }
+            if ([string]::IsNullOrWhiteSpace($env:TIDE_SIGNING_KEY)) { throw 'Missing protected environment signing secret.' }
+            $blob = [Convert]::FromBase64String($env:TIDE_SIGNING_KEY)
+        } else {
+            if (-not (Test-Path -LiteralPath $secret)) {
+                throw 'Use GitHub Actions > Release Tide from main, or sign with the original Windows publisher account.'
+            }
+            $blob = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($secret), $null, 'CurrentUser')
+        }
+        $rsa.ImportCspBlob($blob)
+    } finally {
+        if ($FromGitHub) { $env:TIDE_SIGNING_KEY = $null }
+        if ($null -ne $blob) { [Array]::Clear($blob,0,$blob.Length) }
+    }
+    if ($rsa.PublicOnly -or $rsa.KeySize -ne 3072) { throw 'Unexpected signing key type.' }
     if ($rsa.ToXmlString($false) -cne [IO.File]::ReadAllText($public).Trim()) { throw 'Signing identity mismatch.' }
     $version = [IO.File]::ReadAllText((Join-Path $root 'VERSION')).Trim()
     $exe = Join-Path $root ('bin\' + (-join [char[]](0x6F6E,0x6C50,0x6D77,0x6597)) + '.exe')
