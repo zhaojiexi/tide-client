@@ -331,7 +331,7 @@ namespace Tide
         }
 
         internal string[] Read(Bitmap band, Size client, bool iconsCurrent=true, string[] confirmed=null,
-                               bool rescan=false, bool alternateLayout=false)
+                               bool rescan=false, bool alternateLayout=false, Action beforeOcr=null)
         {
             NeedsIconCheck=false;
             if (readText == null) return None;
@@ -401,6 +401,9 @@ namespace Tide
             }
             finally { band.UnlockBits(data); }
 
+            // The offer can disappear while Windows OCR runs. Collect any
+            // dependent regions now, only on a new/changed title strip.
+            if(detected && beforeOcr!=null)beforeOcr();
             previous = null;
             try
             {

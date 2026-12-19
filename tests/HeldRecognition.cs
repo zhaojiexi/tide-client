@@ -62,6 +62,54 @@ class EndToEnd {
         return bmp;
     }
 
+    static void CheckFastPick(string root, HeldIconReader icons)
+    {
+        var screen=new Size(1920,1080);
+        var roi=HeldIconReader.Area(screen);
+        var empty=new string[0];
+        foreach(var cards in new[]{new[]{"2083","1068","1029"},new[]{"2083","1068","1029","3018"}})
+        using(var band=Scene(screen,cards))
+        using(var hud=Canvas(screen)){
+            byte[] before=null;
+            int calls=0;
+            var reader=new CardReader(names,(sheet,count,timeout)=>{
+                if(before==null)throw new Exception("OCR started before HUD reference");
+                // The player's pick completes while Windows is reading the titles.
+                if(++calls==1)Stamp(hud,"2083",512-roi.X,982-roi.Y,41);
+                return cards.Select(id=>names[id]).ToArray();
+            });
+            var raw=reader.Read(band,screen,true,null,false,false,()=>before=HeldIconReader.Baseline(hud,screen));
+            if(!raw.SequenceEqual(cards))throw new Exception("Incorrect fast-pick fixture");
+            reader.Read(band,screen,true,null,false,false,()=>{throw new Exception("Cached frame was recaptured");});
+            var blank=new string[cards.Length];
+            var t=new HeldTracker();
+            t.Observe(blank,0,100,empty,raw,raw);
+            t.Observe(blank,1,400,empty,raw,empty);
+            if(t.Pending)throw new Exception("One missing frame armed a pick");
+            t.Observe(empty,2,700,empty,raw,empty);
+            var choice=t.Due(1000);
+            if(!choice.SequenceEqual(cards))throw new Exception("Lost a fast pick");
+            string result=icons.MatchNew(hud,screen,choice,empty,before);
+            if(result!="2083" || t.Verify(result,1000)!=null ||
+               t.Verify(icons.MatchNew(hud,screen,t.Due(1500),empty,before),1500)!="2083")
+                throw new Exception("Fast choice must still require two HUD matches");
+            if(icons.MatchNew(hud,screen,choice,empty,HeldIconReader.Baseline(hud,screen))!=null)
+                throw new Exception("Unchanged HUD must not supply a pick");
+            foreach(var invalid in new[]{null,blank,cards.Reverse().ToArray()}){
+                t.Clear();
+                t.Observe(blank,0,100,empty,raw,invalid);
+                t.Observe(blank,1,400,empty,raw,empty);
+                t.Observe(empty,2,700,empty,raw,empty);
+                if(t.Pending)throw new Exception("Missing or contradictory fast offer");
+            }
+            t.Observe(blank,0,100,empty,raw,raw);
+            t.Observe(blank,1,400,empty,raw,empty);
+            t.Observe(empty,2,700,empty,null,empty);
+            if(t.Pending)throw new Exception("Fast choice survived lost HUD reference");
+            Console.WriteLine("PASS fast pick in "+cards.Length+" cards, pre-OCR HUD and double verification");
+        }
+    }
+
     static void CheckTracker()
     {
         string[] full={"A","B","C"}, empty=new string[0], fading={"A","",""};
@@ -105,6 +153,7 @@ class EndToEnd {
         atlas=new Bitmap(root+"/assets/overlay.png");
         var reader=new CardReader(names);
         var held=new HeldIconReader(root);
+        CheckFastPick(root,held);
         var random=new Random(1394);
         var groups=aug.Keys.GroupBy(id=>(string)((Map)aug[id])["rarity"]).Select(g=>g.OrderBy(v=>random.Next()).ToArray()).ToList();
         string[] empty=new string[0];

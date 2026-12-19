@@ -60,6 +60,9 @@ namespace Tide
         private IntPtr foreground, game;
         private SessionHero sessionHero;
         private string[] restoringHeld;
+        // Automatically confirmed IDs can precede the WebView acknowledgement
+        // by one or more renders. Don't treat those snapshots as user removals.
+        private readonly HashSet<string> unacknowledged=new HashSet<string>();
         private int restoreGame, restoreRevision;
         private bool restoreSent;
         private string current, lastStatus, candidateHero;
@@ -108,6 +111,22 @@ namespace Tide
         {
             if(game!=IntPtr.Zero && (value.gameRevision<opt.gameRevision || value.sessionRevision<opt.sessionRevision ||
                (restoringHeld!=null && value.gameRevision<restoreGame)))return;
+            bool resend=false;
+            if(game==IntPtr.Zero || value.gameRevision!=opt.gameRevision)unacknowledged.Clear();
+            else if(unacknowledged.Count>0){
+                var incoming=value.held??new string[0];
+                unacknowledged.ExceptWith(incoming);
+                if(unacknowledged.Count>0){
+                    // A second confirmation can race the first acknowledgement.
+                    // Rebase only IDs that have never appeared on the page.
+                    var retained=opt.held.Where(id=>incoming.Contains(id) || unacknowledged.Contains(id));
+                    var merged=retained.Concat(incoming).Distinct().ToArray();
+                    value.held=merged.Length<=6 ? merged : incoming;
+                    unacknowledged.IntersectWith(value.held);
+                    resend=unacknowledged.Count>0 && (value.sessionRevision!=opt.sessionRevision ||
+                        (value.enabled && !opt.enabled) || (value.cards && !opt.cards));
+                }
+            }
             if(opt.gameRevision!=value.gameRevision){
                 // A manual reset must also suppress picks still visible on the HUD.
                 // The first WebView acknowledgement instead inherits same-game removals.
@@ -149,6 +168,8 @@ namespace Tide
                 Status(pin?"本局已锁定 "+data.Hero(current)["name"]:"等待自动识别英雄");
             }
             SyncSession();
+            if(resend && opt.enabled && opt.cards && current!=null && current==opt.hero && HeldConfirmed!=null)
+                HeldConfirmed(current,opt.held,opt.sessionRevision);
             lastRendered=null;
             if (value.enabled && (value.panel || value.bench || value.cards)) {
                 if (!timer.Enabled || timer.Interval==1000) { timer.Interval=140;timer.Start(); Status("等待英雄联盟窗口进入前台"); }
@@ -445,6 +466,7 @@ namespace Tide
         }
         private void EndGame()
         {
+            unacknowledged.Clear();
             restoringHeld=null;
             if(sessionHero!=null){sessionHero.Save(null);sessionHero=null;}
             recovery.Reset();
@@ -549,15 +571,36 @@ namespace Tide
                         if(reader==null)reader=new CardReader(names);
                         if(firstRefresh || readerEpoch!=token)reader.ForgetOffer();
                         readerEpoch=token;
-                        using(var band=Crop(window,area,CardReader.Band(area.Size)))
-                            offer=reader.Read(band,area.Size,data.IconsCurrent,confirmedSlots,refresh,alternateLayout);
-                        if(CardReader.IsPentakill(offer))return;
-                        if(data.IconsCurrent && reader.NeedsIconCheck){
-                            try{
-                                using(var icons=Crop(window,area,CardReader.IconBand(area.Size)))
-                                    offer=reader.VerifyIcons(icons,area.Size,offer,Program.SiteDirectory);
-                            } catch(OperationCanceledException){throw;}
-                              catch(Exception ex){Program.SmokeLog("Offer icons: "+ex.GetType().Name);}
+                        Bitmap earlyHud=null,earlyIcons=null;
+                        byte[] reference=null;
+                        try {
+                            using(var band=Crop(window,area,CardReader.Band(area.Size)))
+                                offer=reader.Read(band,area.Size,data.IconsCurrent,confirmedSlots,refresh,alternateLayout,()=>{
+                                    // Capture together before OCR, never use the post-pick
+                                    // HUD as the reference for a fast choice.
+                                    if(verify)earlyHud=Crop(window,area,HeldIconReader.Area(area.Size));
+                                    if(data.IconsCurrent)earlyIcons=Crop(window,area,CardReader.IconBand(area.Size));
+                                });
+                            if(CardReader.IsPentakill(offer))return;
+                            if(data.IconsCurrent && reader.NeedsIconCheck){
+                                try{
+                                    if(earlyIcons==null)earlyIcons=Crop(window,area,CardReader.IconBand(area.Size));
+                                    offer=reader.VerifyIcons(earlyIcons,area.Size,offer,Program.SiteDirectory);
+                                } catch(OperationCanceledException){throw;}
+                                  catch(Exception ex){Program.SmokeLog("Offer icons: "+ex.GetType().Name);}
+                            }
+                            if(verify && offer.Length>=3 && offer.All(id=>!String.IsNullOrEmpty(id)) &&
+                               !offer.Any(held.Contains) && (before==null || beforeIds==null || !beforeIds.SequenceEqual(offer))){
+                                try {
+                                    // A cache hit can follow a previously unusable reference.
+                                    if(earlyHud==null)earlyHud=Crop(window,area,HeldIconReader.Area(area.Size));
+                                    reference=HeldIconReader.Baseline(earlyHud,area.Size);
+                                } catch(OperationCanceledException){throw;}
+                                  catch(Exception ex){Program.SmokeLog("HUD reference: "+ex.GetType().Name);}
+                            }
+                        } finally {
+                            if(earlyIcons!=null)earlyIcons.Dispose();
+                            if(earlyHud!=null)earlyHud.Dispose();
                         }
                         if(offer.Length>0 && offer.All(String.IsNullOrEmpty))offer=new string[0];
                         if(checkTip && offer.Length==0){
@@ -571,16 +614,7 @@ namespace Tide
                         }
                         if(verify && offer.Length>0 && (before==null || beforeIds==null || !beforeIds.SequenceEqual(offer)) &&
                            !(before!=null && HeldTracker.Fading(beforeIds,offer))){
-                            beforeIds=(string[])offer.Clone();before=null;
-                            if(offer.Length>=3 && offer.All(id=>!String.IsNullOrEmpty(id)) && !offer.Any(held.Contains)){
-                                // One temporary HUD reference per distinct complete offer.
-                                // Do not compare after the offer changes or the window moves.
-                                try {
-                                    using(var crop=Crop(window,area,HeldIconReader.Area(area.Size)))
-                                        before=HeldIconReader.Baseline(crop,area.Size);
-                                } catch(OperationCanceledException){ throw; }
-                                  catch(Exception ex){ Program.SmokeLog("HUD reference: "+ex.GetType().Name); }
-                            }
+                            beforeIds=(string[])offer.Clone();before=reference;
                         }
                         if(((toCheck.Length>0 || checkSlots) && offer.Length==0) || pending.Length>0){
                             try{
@@ -635,7 +669,8 @@ namespace Tide
                             baselineIds=beforeIds;baselinePixels=before;
                             long now=clock.ElapsedMilliseconds;
                             pressTimer.Enabled=offerPress.Watch(visible,misses,now);
-                            heldTracker.Observe(visible,misses,now,opt.held,before!=null?beforeIds:null);
+                            heldTracker.Observe(visible,misses,now,opt.held,before!=null?beforeIds:null,
+                                reader.NeedsIconCheck ? null : offer);
                             recovery.Observe(visible,misses,opt.held,now);
                             if(toCheck.Length>0 && offer.Length==0){
                                 string picked=heldTracker.Verify(match,now);
@@ -704,7 +739,10 @@ namespace Tide
             // Recheck unresolved earlier rounds after the HUD settles.
             if(opt.held.Length<6)recovery.Trigger(now,true);
             lastRendered=null;feedback=added.Length==1?"已拿 · "+data.Aug(added[0]):"已补记 "+added.Length+" 张";feedbackUntil=now+2300;
-            if(HeldConfirmed!=null)HeldConfirmed(current,opt.held,opt.sessionRevision);
+            if(HeldConfirmed!=null){
+                unacknowledged.UnionWith(added);
+                HeldConfirmed(current,opt.held,opt.sessionRevision);
+            }
         }
         private bool ConfirmHero(string hero)
         {

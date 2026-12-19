@@ -64,6 +64,7 @@ namespace Tide
     {
         private static readonly string[] Empty=new string[0];
         private string[] offered=Empty, pending=Empty;
+        private bool singleFrame;
         private string prior;
         private long next, deadline, lastFull;
         private int attempts;
@@ -74,7 +75,7 @@ namespace Tide
             offered=pending=Empty;
             prior=null;
             next=deadline=lastFull=0;
-            attempts=0;
+            attempts=0;singleFrame=false;
         }
         // During the closing animation some titles vanish sooner than others.
         // A single changed slot invalidates the reference immediately.
@@ -90,7 +91,8 @@ namespace Tide
             }
             return present>0 && present<slots.Length;
         }
-        internal void Observe(string[] visible,int misses,long now,string[] held,string[] reference=null)
+        internal void Observe(string[] visible,int misses,long now,string[] held,string[] reference=null,
+                              string[] checkedOffer=null)
         {
             held=held??Empty;
             if(held.Length>=6){Clear();return;}
@@ -102,6 +104,18 @@ namespace Tide
                 Clear();
                 if(visible==null || visible.Length<3 || visible.Length>4)return;
                 var ids=visible.Where(id=>!String.IsNullOrEmpty(id)).ToArray();
+                // The badges need two frames, but a fast pick can close the
+                // panel after just one. Retain that complete checked offer
+                // only for a delta check against its own pre-OCR HUD.
+                if(ids.Length<visible.Length && reference!=null && checkedOffer!=null &&
+                   reference.Length==visible.Length && reference.SequenceEqual(checkedOffer) &&
+                   reference.Distinct().Count()==reference.Length &&
+                   !reference.Any(id=>String.IsNullOrEmpty(id) || held.Contains(id)) &&
+                   Enumerable.Range(0,visible.Length).All(i=>String.IsNullOrEmpty(visible[i]) || visible[i]==reference[i])){
+                    offered=(string[])reference.Clone();
+                    singleFrame=true;
+                    return;
+                }
                 if(ids.Length>=2 && ids.Distinct().Count()==ids.Length && !ids.Any(held.Contains))
                 {
                     offered=ids;
@@ -109,7 +123,10 @@ namespace Tide
                 }
                 return;
             }
-            if(held.Any(id=>offered.Contains(id) || pending.Contains(id))){Clear();return;}
+            if(held.Any(id=>offered.Contains(id) || pending.Contains(id)) ||
+               (singleFrame && (reference==null || !reference.SequenceEqual(Pending?pending:offered)))){
+                Clear();return;
+            }
             if(misses!=2 || offered.Length==0)return;
             pending=offered;offered=Empty;
             next=now+200;deadline=now+8500;

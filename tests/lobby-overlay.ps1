@@ -367,13 +367,33 @@ try {
         $confirm.Invoke($layer,@($row,[long]15500))
         Assert-TideOverlay ($heldMessages.Count -eq 2 -and $heldMessages[1] -eq '21/5/1063') 'recover only the stable ordinary pick without a previous offer'
         Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '21' -and ($savedHeld.GetValue($session) -join ',') -eq '1063') 'persist before the WebView responds'
+        # An options render queued before the pick can arrive after the
+        # native callback. Only an advanced revision may remove this ID.
+        Send-TideSession '21' 5 2
+        Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '21' -and ($savedHeld.GetValue($session) -join ',') -eq '1063') 'same-revision options erased a confirmed pick'
+        Assert-TideOverlay (!($sessionType.GetProperty('Removed',$instance).GetValue($session) -contains '1063')) 'stale echo blocked automatic recovery'
+        Send-TideSession '21' 6 2 @('1063')
+        Send-TideSession '21' 7 2
+        $record.Invoke($layer,@([string[]]@('1063'),[long]17000))
+        Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '21' -and !$savedHeld.GetValue($session).Length -and $heldMessages.Count -eq 2) 'newer manual removal still wins'
+        $record.Invoke($layer,@([string[]]@('2083'),[long]18000))
+        $record.Invoke($layer,@([string[]]@('3131'),[long]18700))
+        Send-TideSession '21' 8 2 @('2083')
+        Assert-TideOverlay ($heldMessages.Count -eq 5 -and $heldMessages[4] -eq '21/8/2083,3131') 'resend second pick at acknowledged revision'
+        Send-TideSession '21' 9 2 @('2083','3131')
+        Send-TideSession '21' 10 2 @('3131')
+        Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '21' -and ($savedHeld.GetValue($session) -join ',') -eq '3131' -and $heldMessages.Count -eq 5) 'manual removal after a batched acknowledgement'
+        $record.Invoke($layer,@([string[]]@('3018'),[long]19000))
+        Send-TideSession '21' 11 3
+        Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '21' -and !$savedHeld.GetValue($session).Length -and $heldMessages.Count -eq 6) 'reset discards unacknowledged picks'
+        Write-Output 'PASS stale same-revision snapshot, acknowledgement and explicit removal'
         Write-Output 'PASS slot recovery across missing offers, cooldown, removals and immediate persistence'
         $sample.Invoke($layer,@('22'))
         Assert-TideOverlay ($shown.GetValue($layer) -eq '21') 'do not replace a restored champion on one observation'
         $sample.Invoke($layer,@('22'))
         Assert-TideOverlay ($hudConfirmed.GetValue($layer) -and $readHero.Invoke($session,$null) -eq '22') 'confirmed HUD overrides the saved champion'
         foreach ($manual in @($true,$false)) {
-            Send-TideSession '157' 6 2 @() $manual
+            Send-TideSession '157' 12 3 @() $manual
             if ($manual) { Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '157') 'explicit manual choice persists' }
             else { Assert-TideOverlay ($null -eq $readHero.Invoke($session,$null)) 'unlocking removes a manual choice' }
         }
