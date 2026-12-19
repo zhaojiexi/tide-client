@@ -69,6 +69,7 @@ namespace Tide
         private long next, deadline, lastFull;
         private int attempts;
         internal bool Pending { get { return pending.Length>0; } }
+        internal long NextCheck { get { return next; } }
 
         internal void Clear()
         {
@@ -129,7 +130,7 @@ namespace Tide
             }
             if(misses!=2 || offered.Length==0)return;
             pending=offered;offered=Empty;
-            next=now+200;deadline=now+8500;
+            next=now+120;deadline=now+8500;
         }
         internal string[] Due(long now)
         {
@@ -144,7 +145,7 @@ namespace Tide
             // Allow one confirmation if a late HUD animation first matched on scan four.
             if(++attempts>=4 && (attempts>4 || id==null)){Clear();return null;}
             prior=id;
-            next=now+(id!=null?300:attempts==1?650:1350);
+            next=now+(id!=null?120:attempts==1?250:1350);
             return null;
         }
     }

@@ -263,11 +263,23 @@ namespace Tide
             }
         }
 
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+        private static extern int LCMapStringW(uint locale, uint flags, string source, int length,
+                                                StringBuilder destination, int capacity);
+
         private static string Clean(string value)
         {
             var s = new StringBuilder();
             foreach (char c in value) if (char.IsLetterOrDigit(c)) s.Append(c);
-            return s.ToString();
+            // Windows zh-CN OCR can return a mixture of traditional and
+            // simplified glyphs. Fold both the catalogue and OCR text before
+            // exact matching, so a collision still leaves the label unknown.
+            string raw = s.ToString();
+            if (raw.Length == 0) return raw;
+            const uint ChineseChina = 0x0804, SimplifiedChinese = 0x02000000;
+            var mapped = new StringBuilder(raw.Length + 1);
+            return LCMapStringW(ChineseChina, SimplifiedChinese, raw, -1, mapped, mapped.Capacity) > 0
+                ? mapped.ToString() : raw;
         }
 
         private static Point[] MakeSamples()

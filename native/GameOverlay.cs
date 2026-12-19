@@ -685,6 +685,11 @@ namespace Tide
                                 if(picked!=null)RecordHeld(new[]{picked},now);
                             }
                             if(checkSlots && offer.Length==0)ConfirmSlots(slots,now);
+                            // During closing only, sample the second missing
+                            // frame and the two HUD confirmations as soon as
+                            // they are due instead of waiting for idle polling.
+                            if(misses==1 && before!=null)nextScan=Math.Min(nextScan,now+120);
+                            if(heldTracker.Pending)nextScan=Math.Min(nextScan,heldTracker.NextCheck);
                             if(misses>=2 && !heldTracker.Pending){baselineIds=null;baselinePixels=null;offerPress.Clear();}
                         }else{pressTimer.Stop();offerPress.Clear();}
                     }

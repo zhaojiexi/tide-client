@@ -221,8 +221,9 @@ namespace Tide
             foreach (Icon other in icon.Similar)
             {
                 byte[] tile = Resize(other.Ink, size);
-                double margin=fixedSlot && score>=.99 ? .014 : .023;
-                if (SlotScore(img,offset,width,size,tile,clipped,icon.BrightStrokes ? 30 : 18) > score - margin) return false;
+                bool soft=fixedSlot && score<.97;
+                double margin=soft ? .035 : fixedSlot && score>=.99 ? .014 : .023;
+                if (SlotScore(img,offset,width,size,tile,clipped,soft ? 11 : icon.BrightStrokes ? 30 : 18) > score - margin) return false;
             }
             return true;
         }
@@ -261,7 +262,7 @@ namespace Tide
             internal double Score;
             internal int Origin, Size;
             internal float[] Model;
-            internal bool Multiple;
+            internal bool Multiple, Clipped;
         }
 
         private static bool Separate(int a, int b, int width, int size)
@@ -353,6 +354,13 @@ namespace Tide
             return stable;
         }
 
+        // Some HUD symbols have an inset of one pixel per edge at 1080p.
+        // Their visible ink scales to 39px inside the regular 41px cell.
+        private static int SmallestSlot(int side)
+        {
+            return Math.Min(side-1,(int)Math.Round(side*39.0/41));
+        }
+
         // Use the six anchored cells before trying the broad search for
         // custom HUD layouts. Moving scenery outside the grid cannot veto
         // a pick or exhaust the broad search's comparison budget here.
@@ -362,7 +370,7 @@ namespace Tide
             double unit=game.Height/(1080.0*scale);
             int side=(int)Math.Round(41*unit),radius=Math.Max(1,(int)Math.Round(2*unit));
             var hit=new Hit();
-            for(int s=side-1;s<=side+1;++s)
+            for(int s=SmallestSlot(side);s<=side+1;++s)
             {
                 byte[] tile=Resize(icon.Ink,s);
                 for(int slot=0;slot<6;++slot)
@@ -383,6 +391,7 @@ namespace Tide
                             if(hit.Score>=.86 && Separate(start,hit.Origin,width,s))hit.Multiple=true;
                             if(score<=hit.Score)continue;
                             hit.Score=score;hit.Origin=start;hit.Size=s;hit.Model=Normalized(tile);
+                            hit.Clipped=slot==2;
                         }
                 }
             }
@@ -495,6 +504,18 @@ namespace Tide
                 }else runnerUp=Math.Max(runnerUp,hit.Score);
             }
             bool anchored=winner!=null && winner.Score>=.97;
+            // An inset or antialiased glyph can score below the normal
+            // cutoff. Require the unmasked cell to beat both this offer and
+            // all similar atlas icons. Never use a press to settle a weak tie.
+            if(!anchored && winner!=null && winner.Score>=.93){
+                Icon glyph=choices[found];
+                double raw=SlotScore(after,winner.Origin,width,winner.Size,Resize(glyph.Ink,winner.Size),
+                                     winner.Clipped,glyph.BrightStrokes?30:18);
+                if(!glyph.Unique || raw<.93 || raw-runnerUp<.04 ||
+                   (pressed!=null && pressed!=found) ||
+                   !ClearWinner(glyph,after,winner.Origin,width,winner.Size,raw,true,winner.Clipped))return null;
+                anchored=true;
+            }
             // Compare at the actual HUD scale. Coarse atlas similarity alone
             // rejects distinct cards whose symbols differ only at the edges.
             // A click may break a tie only inside the same new cell. It can
@@ -590,7 +611,7 @@ namespace Tide
             {
                 Icon icon = pair.Value;
                 if (!icon.Unique && icon.Similar.Exists(other => Dot(icon.Feature,other.Feature)>=.99)) continue;
-                for (int s = side - 1; s <= side + 1; ++s)
+                for (int s = SmallestSlot(side); s <= side + 1; ++s)
                 {
                     byte[] tile = Resize(icon.Ink, s);
                     int[] points = Probes(tile, s, width);

@@ -135,6 +135,11 @@ namespace Tide
         {
             return DisplayPercent(value,digits).ToString(digits==2?"0.00":"0.0",CultureInfo.InvariantCulture)+"%";
         }
+        internal static int LobbyRateBand(object value)
+        {
+            decimal pct=DisplayPercent(value,1);
+            return pct>=52m ? 1 : pct<=48m ? -1 : 0;
+        }
         internal static string Short(object value)
         {
             int n = Count(value);
@@ -245,7 +250,7 @@ namespace Tide
         internal int PanelHeight(string hero,OverlayOptions opt,bool lobby)
         {
             if(hero==null)return WaitingHeight;
-            if(lobby)return 585;
+            if(lobby)return GameBaseHeight;
             int count=opt.held==null?0:Math.Min(6,opt.held.Length);
             return GameBaseHeight+26*((count+1)/2)+(count>0 && opt.held.Contains(OverlayData.Destiny)?DestinyHeight(hero)+5:0);
         }
@@ -364,13 +369,18 @@ namespace Tide
             int w=(int)Math.Round(width*scale), ht=(int)Math.Round(height*scale);
             int pixels=(int)Math.Round(fontSize*scale);
             return Tile(w,ht,1,g=>{
-                Box(g,1,1,w-2,ht-2,Math.Min(6,ht/4),Color.FromArgb(9,18,29),Color.FromArgb(117,162,180));
-                if(h==null)return;
+                if(h==null || !h.ContainsKey("win") || h["win"]==null)return;
+                int band=OverlayData.LobbyRateBand(h["win"]);
+                Color ink=band>0 ? Color.FromArgb(96,255,208) : band<0 ? Color.FromArgb(255,141,134) : Color.FromArgb(255,224,154);
+                Color edge=band>0 ? Color.FromArgb(44,218,169) : band<0 ? Color.FromArgb(237,104,102) : Color.FromArgb(193,154,83);
+                Color fill=band>0 ? Color.FromArgb(4,37,35) : band<0 ? Color.FromArgb(46,14,25) : Color.FromArgb(32,26,18);
+                Box(g,1,1,w-2,ht-2,Math.Min(6,ht/4),fill,edge);
+                using(var brush=new SolidBrush(ink))
                 using(var font=new Font("Arial",pixels,FontStyle.Bold,GraphicsUnit.Pixel))
                 using(var fmt=new StringFormat(StringFormat.GenericTypographic)){
                     fmt.Alignment=fmt.LineAlignment=StringAlignment.Center;
                     fmt.FormatFlags|=StringFormatFlags.NoWrap;
-                    g.DrawString(OverlayData.Pct(h["win"]),font,Brushes.White,new RectangleF(0,0,w,ht),fmt);
+                    g.DrawString(OverlayData.Pct(h["win"]),font,brush,new RectangleF(0,0,w,ht),fmt);
                 }
             });
         }
@@ -536,11 +546,10 @@ namespace Tide
                 Equipment(g,114,"常出装备",OverlayData.CommonEquipment(h));
                 var top=OverlayData.TopEquipment(h);
                 Equipment(g,145,"高胜率装备",top);
-                if(!lobby && top.Length>4) Equipment(g,174,"≥ 1 万场",top.Skip(4),true);
-                int offset=lobby?0:29;
-                Line(g,181+offset);
-                Text(g,"核心三件",14,189+offset,74,26,12,Gray,true);
-                int y=190+offset;
+                if(top.Length>4) Equipment(g,174,"≥ 1 万场",top.Skip(4),true);
+                Line(g,210);
+                Text(g,"核心三件",14,218,74,26,12,Gray,true);
+                int y=219;
                 foreach(var route in OverlayData.Rows(h,"builds").OrderByDescending(r=>OverlayData.Count(r[2])).Take(3)){
                     int x=88;
                     foreach(var id in (object[])route[0]){ Icon(g,"items",id,x,y,24); if(x<164) Text(g,"›",x+25,y,13,24,14,Dim,false,1); x+=38; }
@@ -548,44 +557,26 @@ namespace Tide
                     Text(g,OverlayData.Short(route[2])+" 场",255,y,91,25,12,Gray,false,2);
                     y+=29;
                 }
-                Equipment(g,280+offset,"高胜率鞋子",OverlayData.TopBoots(h));
+                Equipment(g,309,"高胜率鞋子",OverlayData.TopBoots(h));
                 var starters=OverlayData.StarterChoices(h);
                 if(starters.Length==0) {
-                    Text(g,"出门装",14,311+offset,74,27,12,Gray,true);
-                    Text(g,"本批次暂无记录",88,311+offset,180,27,12,Dim);
-                } else if(lobby) {
-                    Text(g,"出门装",14,311,74,27,12,Gray,true);
-                    int x=87;
-                    foreach(var id in (object[])starters[0][0]) {Icon(g,"items",id,x,313,22);x+=25;}
-                    Text(g,OverlayData.Pct(starters[0][1]),x+3,311,66,27,13,White);
+                    Text(g,"出门装",14,340,74,27,12,Gray,true);
+                    Text(g,"本批次暂无记录",88,340,180,27,12,Dim);
                 } else {
-                    StarterRow(g,311+offset,"常用出门",starters[0]);
-                    StarterRow(g,340+offset,"备选出门",starters.ElementAtOrDefault(1));
+                    StarterRow(g,340,"常用出门",starters[0]);
+                    StarterRow(g,369,"备选出门",starters.ElementAtOrDefault(1));
                 }
-                if(!lobby)offset+=29;
-                Text(g,"技能加点",14,342+offset,74,27,12,Gray,true);
+                Text(g,"技能加点",14,400,74,27,12,Gray,true);
                 var skills=OverlayData.Rows(h,"skills").OrderByDescending(r=>OverlayData.Count(r[3])>=1000).ThenByDescending(r=>OverlayData.Rate(r[2])).FirstOrDefault();
                 if(skills!=null) {
-                    Text(g,"主 "+skills[0]+"   ›   副 "+skills[1],86,341+offset,111,27,14,Gold,true);
-                    Text(g,OverlayData.Pct(skills[2]),197,341+offset,65,27,13,Mint,true,1);
-                    Text(g,OverlayData.Short(skills[3])+" 场",255,341+offset,91,27,12,Gray,false,2);
+                    Text(g,"主 "+skills[0]+"   ›   副 "+skills[1],86,399,111,27,14,Gold,true);
+                    Text(g,OverlayData.Pct(skills[2]),197,399,65,27,13,Mint,true,1);
+                    Text(g,OverlayData.Short(skills[3])+" 场",255,399,91,27,12,Gray,false,2);
                 }
-                Line(g,377+offset);
+                Line(g,GameToolsY-4);
                 if(lobby){
-                    Text(g,"本局英雄",14,385,78,24,13,White,true);
-                    Text(g,heroFeedback??(opt.manual?"已手动锁定":"换英雄后可重新识别"),94,385,157,24,12,Gray);
-                    Line(g,415);
-                    Text(g,"海克斯胜率",14,423,87,24,13,White,true);
-                    Text(g,opt.stage>0?"第 "+opt.stage+" 轮 · 缺失看综合":"综合 · 全分段",100,423,146,24,11,Gray);
-                    y=452;
-                    foreach(var id in Data.Popular(hero,opt.stage).Take(3)){
-                        bool fallback; var stat=Data.Card(hero,id,opt.stage,out fallback);
-                        Icon(g,"augments",id,15,y,22);
-                        Text(g,Data.Aug(id)+(fallback?" · 综合":""),44,y,157,22,12,White);
-                        Text(g,OverlayData.Pct(stat[0]),197,y,65,22,13,Mint,true,1);
-                        Text(g,OverlayData.Short(stat[1])+" 场",255,y,91,22,12,Gray,false,2);
-                        y+=27;
-                    }
+                    Text(g,"本局英雄",14,GameToolsY,78,27,13,White,true);
+                    Text(g,heroFeedback??(opt.manual?"已手动锁定":"换英雄后可重新识别"),94,GameToolsY,157,27,12,Gray);
                 } else {
                     var held=(opt.held??new string[0]).Take(6).ToArray();
                     Text(g,"本局已拿符文",14,GameToolsY,88,27,13,White,true);

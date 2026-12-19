@@ -220,6 +220,27 @@ class HeldIconDelta
                     "dark glyph and close variants "+id);
             }
         }
+        // An inset symbol can be softer than the atlas. Reproduce its 39px
+        // footprint using only the bundled glyph and two scaling passes.
+        using(var bg=Canvas(game))
+        foreach(int source in new[]{19,15})
+        using(var tile=new Bitmap(source,source))
+        using(var after=(Bitmap)bg.Clone()){
+            var roi=HeldIconReader.Area(game);
+            var before=HeldIconReader.Baseline(bg,game);
+            var choices=new[]{"1335","1004","1053"};
+            Stamp(tile,"1004",0,0,source);
+            using(var g=Graphics.FromImage(after)){
+                g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+                g.DrawImage(tile,new Rectangle(513-roi.X,983-roi.Y,39,39),0,0,source,source,GraphicsUnit.Pixel);
+            }
+            Check(reader.MatchNew(after,game,choices,empty,before)==(source==19?"1004":null),"inset glyph at "+source);
+            Check(reader.MatchNew(after,game,choices,empty,before,"1335")==null,"inset glyph conflicting press");
+            Check(reader.MatchNew(after,game,choices,empty,null)==null,"inset glyph no reference");
+            Check(reader.MatchNew(after,game,choices,empty,HeldIconReader.Baseline(after,game))==null,"inset glyph unchanged");
+            Check(reader.MatchNew(after,game,new[]{"1335","3018","1053"},empty,before)==null,"inset glyph absent");
+        }
         // A dim glyph over a bright HUD element can move when the HUD reflows.
         var small = new Size(1280, 720);
         using (var bg = Canvas(small))

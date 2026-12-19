@@ -72,13 +72,12 @@ foreach ($size in @([Drawing.Size]::new(720,480),[Drawing.Size]::new(1280,720),
         Assert-TideOverlay (!$hot.IntersectsWith($button)) 'hovering the dock must not put the button under the pointer'
         Assert-TideOverlay (!$hot.IntersectsWith($main) -and !$button.IntersectsWith($main)) "main button overlaps another control at $size waiting=$waiting"
         $bodyHeight=if($waiting){96}else{511}
-        $lobbyHeight=if($waiting){96}else{585}
         $panel = $boundsFor.Invoke($null,@($size,$scale,$waiting,$bodyHeight))
-        $lobbyPanel = $boundsFor.Invoke($null,@($size,$scale,$waiting,$lobbyHeight))
+        $lobbyPanel = $boundsFor.Invoke($null,@($size,$scale,$waiting,$bodyHeight))
         Assert-TideOverlay ($screen.Contains($lobbyPanel) -and $lobbyPanel.Contains($lobbyButton)) "lobby control off screen at $size"
         if (!$waiting) {
             Assert-TideOverlay ($button.Top -eq $main.Top -and $button.Right -lt $main.Left) "game actions must share one row at $size"
-            Assert-TideOverlay ($lobbyButton.Top -lt $button.Top) "lobby rescan must stay beside the hero row at $size"
+            Assert-TideOverlay ($lobbyButton.Equals($main)) "lobby rescan must align with the game action row at $size"
         }
         Assert-TideOverlay ($screen.Contains($panel) -and $panel.Contains($corner)) "panel off screen at $size waiting=$waiting"
         Assert-TideOverlay ($panel.Contains($button) -and $button.Width -gt 0 -and $button.Height -gt 0) "button outside panel at $size waiting=$waiting"
@@ -96,6 +95,28 @@ $panelScaleFor = $layout.GetMethod('PanelScale',$static)
 $heightFor = $artType.GetMethod('PanelHeight',$instance)
 $maxHeight = 0
 try {
+    # Compare the actual rendered content through the skill row on Kayle.
+    # Only the bottom actions should differ between lobby and game.
+    $renderPanel = $artType.GetMethod('Panel',$instance)
+    $toolsY = $artType.GetField('GameToolsY',$static).GetRawConstantValue()
+    $reference = $null
+    foreach ($lobby in @($false,$true)) {
+        $image = $renderPanel.Invoke($art,@('10',$options,[single]1,$lobby,$null))
+        try {
+            Assert-TideOverlay ($image.Height -eq 511) 'hero actions must sit directly above the footer'
+            $region = [Drawing.Rectangle]::new(0,0,$image.Width,$toolsY)
+            $crop = $image.Clone($region,$image.PixelFormat)
+            $stream = [IO.MemoryStream]::new()
+            try {
+                $crop.Save($stream,[Drawing.Imaging.ImageFormat]::Png)
+                $pixels = [Convert]::ToBase64String($stream.ToArray())
+                if ($lobby) { Assert-TideOverlay ($pixels -ceq $reference) 'lobby and game equipment, starter and skill rows differ' }
+                else { $reference = $pixels }
+            } finally { $stream.Dispose(); $crop.Dispose() }
+        } finally { $image.Dispose() }
+    }
+    Write-Output 'PASS compact lobby panel matches game through the skill row'
+
     $teamSlot = $assembly.GetType('Tide.LobbyReader').GetMethod('TeamSlot',$static)
     $atSlot = $layout.GetMethod('AtSlot',$static)
     $teamBadge = $artType.GetMethod('TeamBadge',$instance)
@@ -121,6 +142,7 @@ try {
 
     $options.held = [string[]]@('3081','2','3','4','5','6')
     foreach ($id in $heroes.Keys) {
+        Assert-TideOverlay ($heightFor.Invoke($art,@($id,$options,$true)) -eq 511) "lobby must not reserve room for augments on hero $id"
         $records = $heroes[$id]['destinyItems']
         $rows = $destiny.Invoke($stats,@($id))
         Assert-TideOverlay ($rows.Length -eq [Math]::Min(3,$records.Length)) "wrong destiny item count for $id"

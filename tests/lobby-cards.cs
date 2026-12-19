@@ -130,13 +130,16 @@ class LobbyCards
             TeamChecks(reader,args[0],args.Length>2 && args[2]!="-" ? args[2] : null);
             bool checkCards=args.Length>1 && args[1]!="-";
             bool checkOpening=args.Length>3 && args[3]!="-";
+            bool checkTwo=args.Length>4 && args[4]!="-";
             if (!OcrEngine.IsLanguageSupported(new Language("zh-CN")))
             {
                 Console.WriteLine("Windows zh-CN OCR unavailable; lobby card checks skipped.");
-                return checkCards || checkOpening ? 1 : 0;
+                return checkCards || checkOpening || checkTwo ? 1 : 0;
             }
             using (var two = Scene("岩雀","麦林炮手"))
                 Check(reader,two,"two cards",2,"163","18");
+            using (var mixed = Scene("唤潮鮫姬","风暴之怒"))
+                Check(reader,mixed,"mixed-script captions",2,"267","40");
             using (var three = Scene("涤魂圣枪","麦林炮手","岩雀"))
                 Check(reader,three,"three cards",3,"235","18","163");
             using (var outlined = Scene("双界灵兔","诡术妖姬","死亡颂唱者"))
@@ -149,6 +152,9 @@ class LobbyCards
             if (checkOpening)
                 using (var saved = new Bitmap(args[3]))
                     Check(reader,saved,"opening screenshot",3,"893","7","30");
+            if (checkTwo)
+                using (var saved = new Bitmap(args[4]))
+                    Check(reader,saved,"two-card screenshot",2,"267","40");
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine("FAIL "+ex.Message); return 1; }

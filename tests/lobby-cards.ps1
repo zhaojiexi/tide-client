@@ -1,5 +1,5 @@
 # Offline team portraits and opening-choice OCR. All local screenshots are optional.
-param([string]$Screenshot,[string]$TeamScreenshot,[string]$OpeningScreenshot)
+param([string]$Screenshot,[string]$TeamScreenshot,[string]$OpeningScreenshot,[string]$TwoCardScreenshot)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -LiteralPath $PSScriptRoot
 $out = (New-Item -ItemType Directory -Force -Path (Join-Path $root 'bin\tests')).FullName
@@ -14,7 +14,7 @@ foreach ($name in @('Foundation','Globalization','Graphics','Media','Storage')) 
 & $compiler @options (Join-Path $root 'native\LobbyReader.cs') (Join-Path $PSScriptRoot 'lobby-cards.cs')
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $inputs = @($root)
-foreach ($path in @($Screenshot,$TeamScreenshot,$OpeningScreenshot)) {
+foreach ($path in @($Screenshot,$TeamScreenshot,$OpeningScreenshot,$TwoCardScreenshot)) {
     if ($path) { $inputs += (Resolve-Path -LiteralPath $path).Path }
     else { $inputs += '-' }
 }

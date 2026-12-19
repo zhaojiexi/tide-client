@@ -17,6 +17,13 @@ if (!$best) { throw 'Missing OverlayData.BestCards. Rebuild the client before ru
 $stats=$type.GetConstructors($instance)[0].Invoke(@([string](Join-Path $root 'data\stats.json')))
 $heroes=$type.GetField('Heroes',$instance).GetValue($stats)
 
+# Lobby colours must agree with the rounded text at each boundary.
+$band=$type.GetMethod('LobbyRateBand',[Reflection.BindingFlags]'Static,NonPublic')
+foreach ($case in @(@(0.4804,-1),@(0.4805,0),@(0.503,0),@(0.5194,0),@(0.5195,1),@(0.542,1))) {
+    if ($band.Invoke($null,@($case[0])) -ne $case[1]) { throw "Wrong lobby colour for $($case[0])" }
+}
+Write-Output 'PASS lobby win rate bands and display rounding'
+
 # One bit per displayed slot. Comparisons must preserve empty slots and ties.
 function Assert-BestCards([string]$hero,[string[]]$ids,[int]$round,[string]$want,[string]$test) {
     $mask=$best.Invoke($stats,@($hero,$ids,$round))

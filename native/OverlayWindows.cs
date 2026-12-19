@@ -127,7 +127,7 @@ namespace Tide
         internal static Rectangle RescanAt(Size size,float scale,bool waiting,bool lobby)
         {
             if(waiting)return ButtonAt(size,scale,true,200,52);
-            return lobby?ButtonAt(size,scale,false,254,383):ButtonAt(size,scale,false,154,OverlayArt.GameToolsY);
+            return ButtonAt(size,scale,false,lobby?254:154,OverlayArt.GameToolsY);
         }
         internal static Rectangle MainAt(Size size,float scale,bool waiting)
         {
