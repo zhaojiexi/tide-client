@@ -11,7 +11,7 @@ $options = @('/nologo','/platform:x64','/optimize+','/codepage:65001',"/out:$exe
 foreach ($name in @('Foundation','Globalization','Graphics','Media','Storage')) {
     $options += "/reference:$env:WINDIR\System32\WinMetadata\Windows.$name.winmd"
 }
-& $compiler @options (Join-Path $root 'native\LobbyReader.cs') (Join-Path $PSScriptRoot 'lobby-bench.cs')
+& $compiler @options (Join-Path $root 'native\LobbyReader.cs') (Join-Path $root 'native\TitleTemplates.cs') (Join-Path $PSScriptRoot 'lobby-bench.cs')
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $inputs = @($root)
 foreach ($path in @($Screenshot,$IllaoiScreenshot,$VexScreenshot,$ApheliosScreenshot)) {

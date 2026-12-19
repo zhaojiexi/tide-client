@@ -19,7 +19,7 @@ namespace Tide
             internal float[] Signal;
         }
         private readonly Dictionary<string,string> names;
-        private readonly Dictionary<float,List<Shape>> banks=new Dictionary<float,List<Shape>>();
+        private readonly Dictionary<SizeF,List<Shape>> banks=new Dictionary<SizeF,List<Shape>>();
 
         internal TitleTemplates(Dictionary<string,string> names)
         {
@@ -32,7 +32,7 @@ namespace Tide
         {
             int w=rect.Width,h=rect.Height;
             if(w<8 || h<6 || !new Rectangle(Point.Empty,image.Size).Contains(rect))return null;
-            int left=w,right=-1,top=h,bottom=-1,low=255,high=0;
+            int low=255,high=0;
             byte[] pixels=new byte[w*h],line=new byte[w*4];
             var data=image.LockBits(rect,ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
             try{
@@ -46,6 +46,12 @@ namespace Tide
                     }
                 }
             }finally{image.UnlockBits(data);}
+            return Extract(pixels,w,h,low,high);
+        }
+
+        private static Shape Extract(byte[] pixels,int w,int h,int low,int high)
+        {
+            int left=w,right=-1,top=h,bottom=-1;
             if(high-low<80 || high<130)return null;
             // Pick the same relative stroke coverage for antialiased text
             // even when the panel and the title use different colours.
@@ -74,10 +80,11 @@ namespace Tide
             return new Shape{Width=width,Height=height,Signal=signal};
         }
 
-        private List<Shape> Bank(float pixels)
+        private List<Shape> Bank(SizeF size)
         {
             List<Shape> bank;
-            if(banks.TryGetValue(pixels,out bank))return bank;
+            if(banks.TryGetValue(size,out bank))return bank;
+            float pixels=size.Width;
             bank=new List<Shape>();
             int length=1;
             foreach(string word in names.Values)if(!String.IsNullOrEmpty(word))length=Math.Max(length,word.Length);
@@ -87,6 +94,7 @@ namespace Tide
             using(var font=new Font("Microsoft YaHei",pixels,FontStyle.Bold,GraphicsUnit.Pixel))
             using(var fmt=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center}){
                 g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
+                if(size.Height!=pixels)g.ScaleTransform(1,size.Height/pixels);
                 foreach(var pair in names){
                     if(String.IsNullOrWhiteSpace(pair.Value))continue;
                     g.Clear(Color.FromArgb(35,35,35));
@@ -98,20 +106,45 @@ namespace Tide
                 }
             }
             // Keep a bounded amount of memory even after multiple resizes.
-            if(banks.Count>=4)banks.Clear();
-            banks[pixels]=bank;
+            if(banks.Count>=5)banks.Clear();
+            banks[size]=bank;
             return bank;
         }
 
         internal string Match(Bitmap image,Rectangle region,params float[] fontSizes)
         {
-            Shape sample=Extract(image,region);
+            return Match(Extract(image,region),Array.ConvertAll(fontSizes,px=>new SizeF(px,px)));
+        }
+
+        // The lobby reader already has a brightness-adjusted pixel buffer.
+        internal string MatchCaption(int[] argb,int stride,Rectangle region,float scale)
+        {
+            int w=region.Width,h=region.Height;
+            if(w<8 || h<6 || stride<=0 || !new Rectangle(0,0,stride,argb.Length/stride).Contains(region))return null;
+            var pixels=new byte[w*h];
+            int low=255,high=0;
+            for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+                int green=argb[(region.Y+y)*stride+region.X+x]>>8&255;
+                pixels[y*w+x]=(byte)green;
+                low=Math.Min(low,green);
+                high=Math.Max(high,green);
+            }
+            // Lobby titles advance about 19px per character with 18px of
+            // vertical detail at 720p. Also allow normal square glyphs.
+            float px=(float)Math.Round(scale*19);
+            return Match(Extract(pixels,w,h,low,high),new[]{
+                new SizeF(19*scale,18*scale),new SizeF(px,px),new SizeF(px-1,px-1),
+                new SizeF(px+1,px+1),new SizeF(px+2,px+2)});
+        }
+
+        private string Match(Shape sample,SizeF[] fontSizes)
+        {
             if(sample==null)return null;
             string id=null;
             float best=0,second=0;
-            foreach(float pixels in fontSizes){
-                if(!(pixels>=8 && pixels<=96) || sample.Height<pixels*.65 || sample.Height>pixels*1.3)continue;
-                foreach(Shape glyph in Bank(pixels)){
+            foreach(SizeF size in fontSizes){
+                if(!(size.Width>=8 && size.Width<=96) || sample.Height<size.Height*.65 || sample.Height>size.Height*1.3)continue;
+                foreach(Shape glyph in Bank(size)){
                     if(Math.Abs(sample.Width-glyph.Width)>3 || Math.Abs(sample.Height-glyph.Height)>2)continue;
                     float score=0;
                     for(int i=0;i<sample.Signal.Length;i++)score+=sample.Signal[i]*glyph.Signal[i];

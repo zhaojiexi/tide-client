@@ -34,6 +34,7 @@ namespace Tide
         private const int Grid = 14, Variants = 4;
         private readonly List<Portrait> portraits = new List<Portrait>();
         private readonly Dictionary<string, string> labels = new Dictionary<string, string>();
+        private readonly TitleTemplates captionTemplates;
         private readonly TextReader text = new TextReader();
         private readonly System.Diagnostics.Stopwatch playerMiss = new System.Diagnostics.Stopwatch();
         private readonly Cache[] cache = new Cache[10 + TeamSize];
@@ -42,6 +43,7 @@ namespace Tide
 
         internal LobbyReader(string siteDirectory)
         {
+            var titles = new Dictionary<string, string>();
             string file = Path.Combine(siteDirectory, "assets", "vision", "lobby.bin");
             if (!File.Exists(file)) return;
             using (var input = new BinaryReader(File.OpenRead(file)))
@@ -56,6 +58,7 @@ namespace Tide
                     {
                         string name = Clean(Encoding.UTF8.GetString(input.ReadBytes(input.ReadByte())));
                         if (name.Length == 0) continue;
+                        if (k == 0) titles[p.Id] = name;
                         string prior;
                         labels[name] = labels.TryGetValue(name, out prior) && prior != p.Id ? null : p.Id;
                     }
@@ -70,6 +73,7 @@ namespace Tide
                 }
                 if (input.BaseStream.Position != input.BaseStream.Length) throw new InvalidDataException("Invalid lobby descriptors");
             }
+            captionTemplates = new TitleTemplates(titles);
         }
 
         private static Rectangle Box(Size size, int left, int top, int right, int bottom)
@@ -262,6 +266,15 @@ namespace Tide
                     string title = text.Read(p, span, mask + i, false);
                     if (2*span.Width <= title.Length*span.Height) id = CardId(title);
                 }
+                Rectangle focus = Rectangle.Inflate(span, 0, -span.Height / 6);
+                if (id == null)
+                {
+                    // Dense characters can disappear at the normal OCR scale.
+                    // Trim the role icon and margins so the caption gets a
+                    // larger scale (3x at 720p). Check width on the full span.
+                    string title = text.Read(p, focus, TextReader.FocusedCaption + i, false);
+                    if (2*span.Width <= title.Length*span.Height) id = CardId(title);
+                }
                 if (id == null)
                 {
                     // Windows OCR can drop characters or skip a short line entirely.
@@ -275,6 +288,10 @@ namespace Tide
                         string.CompareOrdinal(pair, 0, pair, n, n) == 0)
                         id = CardId(pair.Substring(0, n));
                 }
+                // Compare complete champion titles only. A close runner-up,
+                // incomplete line or low correlation should leave the slot blank.
+                if (id == null)
+                    id = captionTemplates.MatchCaption(p.Data, p.W, focus, client.Height / 720f);
                 if (id == null || ids.Contains(id)) continue;
                 int cx = area.X + span.X + span.Width / 2;
                 int half = (int)Math.Round(client.Width * 138.0 / 1920);
@@ -630,7 +647,8 @@ namespace Tide
             // then the lighter caption masks (independent from the team cache).
             internal const int LightCaption = 12 + TeamSize;
             internal const int ThinCaption = LightCaption + 3;
-            private readonly Cache[] prior = new Cache[ThinCaption + 3];
+            internal const int FocusedCaption = ThinCaption + 3; // Same thin mask, tighter vertical crop.
+            private readonly Cache[] prior = new Cache[FocusedCaption + 3];
             internal void ForgetPlayer(bool all)
             {
                 if(all){Array.Clear(prior,0,prior.Length);return;}

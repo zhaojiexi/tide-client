@@ -183,10 +183,11 @@ class LobbyCards
             bool checkOpening=args.Length>3 && args[3]!="-";
             bool checkTwo=args.Length>4 && args[4]!="-";
             bool checkTryndamere=args.Length>5 && args[5]!="-";
+            bool checkZiggs=args.Length>6 && args[6]!="-";
             if (!OcrEngine.IsLanguageSupported(new Language("zh-CN")))
             {
                 Console.WriteLine("Windows zh-CN OCR unavailable; lobby card checks skipped.");
-                return checkCards || checkOpening || checkTwo || checkTryndamere ? 1 : 0;
+                return checkCards || checkOpening || checkTwo || checkTryndamere || checkZiggs ? 1 : 0;
             }
             using (var two = Scene("岩雀","麦林炮手"))
                 Check(reader,two,"two cards",2,"163","18");
@@ -198,6 +199,10 @@ class LobbyCards
                 Check(reader,three,"three cards",3,"235","18","163");
             using (var outlined = Scene("双界灵兔","诡术妖姬","死亡颂唱者"))
                 Check(reader,outlined,"middle caption",3,"893","7","30");
+            using (var ziggs = Scene("未来守护者","暗夜猎手","爆破鬼才"))
+                Check(reader,ziggs,"right-hand Ziggs",3,"126","67","115");
+            using (var similar = Scene("未来守护者","暗夜猎手","爆破未知"))
+                Check(reader,similar,"unrecognized lookalike",3,"126","67");
             using (var unknown = Scene("涤魂圣枪","麦林炮手","未知"))
                 Check(reader,unknown,"unknown third card",3,"235","18");
             using (var first = Scene("涤魂圣枪","",""))
@@ -218,6 +223,9 @@ class LobbyCards
             if (checkTryndamere)
                 using (var saved = new Bitmap(args[5]))
                     Check(reader,saved,"Tryndamere screenshot",2,"10","23");
+            if (checkZiggs)
+                using (var saved = new Bitmap(args[6]))
+                    Check(reader,saved,"Ziggs screenshot",3,"126","67","115");
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine("FAIL "+ex.Message); return 1; }

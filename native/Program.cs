@@ -165,8 +165,19 @@ namespace Tide
                         Directory.CreateDirectory(Path.Combine(staging, "sdk"));
                         using (var output = File.Create(Path.Combine(staging, "sdk", "WebView2Loader.dll")))
                             loader.CopyTo(output);
-                        try { Directory.Move(staging, folder); }
-                        catch (IOException) { if (!Directory.Exists(folder)) throw; }
+                        // A recently extracted file may still be open on Windows.
+                        // Keep the atomic rename and the loader hash check below.
+                        for (int attempt = 0; ; attempt++)
+                        {
+                            try { Directory.Move(staging, folder); break; }
+                            catch (IOException ex)
+                            {
+                                if (Directory.Exists(folder)) break; // Another instance finished first.
+                                int error = ex.HResult & 0xffff;
+                                if (attempt >= 5 || (error != 5 && error != 32 && error != 33)) throw;
+                                Thread.Sleep(50 << attempt);
+                            }
+                        }
                     }
                     finally { if (Directory.Exists(staging)) Directory.Delete(staging, true); }
                 }

@@ -1,5 +1,5 @@
 # Offline team portraits and opening-choice OCR. All local screenshots are optional.
-param([string]$Screenshot,[string]$TeamScreenshot,[string]$OpeningScreenshot,[string]$TwoCardScreenshot,[string]$TryndamereScreenshot)
+param([string]$Screenshot,[string]$TeamScreenshot,[string]$OpeningScreenshot,[string]$TwoCardScreenshot,[string]$TryndamereScreenshot,[string]$ZiggsScreenshot)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -LiteralPath $PSScriptRoot
 $out = (New-Item -ItemType Directory -Force -Path (Join-Path $root 'bin\tests')).FullName
@@ -11,10 +11,10 @@ $options = @('/nologo','/platform:x64','/optimize+','/codepage:65001',"/out:$exe
 foreach ($name in @('Foundation','Globalization','Graphics','Media','Storage')) {
     $options += "/reference:$env:WINDIR\System32\WinMetadata\Windows.$name.winmd"
 }
-& $compiler @options (Join-Path $root 'native\LobbyReader.cs') (Join-Path $PSScriptRoot 'lobby-cards.cs')
+& $compiler @options (Join-Path $root 'native\LobbyReader.cs') (Join-Path $root 'native\TitleTemplates.cs') (Join-Path $PSScriptRoot 'lobby-cards.cs')
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $inputs = @($root)
-foreach ($path in @($Screenshot,$TeamScreenshot,$OpeningScreenshot,$TwoCardScreenshot,$TryndamereScreenshot)) {
+foreach ($path in @($Screenshot,$TeamScreenshot,$OpeningScreenshot,$TwoCardScreenshot,$TryndamereScreenshot,$ZiggsScreenshot)) {
     if ($path) { $inputs += (Resolve-Path -LiteralPath $path).Path }
     else { $inputs += '-' }
 }
