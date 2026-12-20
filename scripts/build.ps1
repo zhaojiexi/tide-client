@@ -157,7 +157,10 @@ try {
         $hostName -cnotmatch '^[a-z0-9][a-z0-9-]{0,49}-[0-9]{5,15}\.cos\.[a-z]{2}-[a-z0-9-]{2,32}\.myqcloud\.com$')) {
         throw 'cos-domain.txt requires a Tencent COS bucket host or disabled.'
     }
-    $sources = (Get-ChildItem -LiteralPath (Join-Path $project 'native') -Filter '*.cs' -File | Sort-Object Name).FullName
+    # The former pick readers remain available only to standalone offline tests.
+    $sources = (Get-ChildItem -LiteralPath (Join-Path $project 'native') -Filter '*.cs' -File |
+        Where-Object { $_.Name -notin 'HeldIconReader.cs','HeldTooltipReader.cs','HeldTracker.cs','RecoveryHistory.cs' } |
+        Sort-Object Name).FullName
     # Framework csc gives each EXE a new build ID. Compare actual build inputs instead.
     $parts = @($version, $sdkHash, (Get-TideFileDigest $archive), (Get-TideFileDigest $PSCommandPath),
         (Get-TideFileDigest (Join-Path $project 'native\update-key.xml')))

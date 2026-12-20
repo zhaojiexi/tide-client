@@ -39,7 +39,21 @@ namespace Tide
         private readonly System.Diagnostics.Stopwatch playerMiss = new System.Diagnostics.Stopwatch();
         private readonly Cache[] cache = new Cache[10 + TeamSize];
         private static readonly Point[] samples = MakeSamples();
-        private static readonly int[] neighbors = MakeNeighbors();
+        private static readonly int[] neighbors = MakeNeighbors(samples);
+        // The middle 8x8 samples still fit inside a slot when a close-up
+        // portrait is displaced by nearly a quarter of its width.
+        private static readonly Point[] core = Array.FindAll(samples, InCore);
+        private static readonly int[] coreNeighbors = MakeNeighbors(core);
+        // Exclude the lower-right swap control, even when the face moves down.
+        private static readonly Point[] teamFace = Array.FindAll(samples, OutsideSwap);
+        private static readonly int[] teamNeighbors = MakeNeighbors(teamFace);
+
+        private static bool OutsideSwap(Point p) { return p.X < 8 || p.Y < 7; }
+
+        private static bool InCore(Point p)
+        {
+            return p.X>=3 && p.X<=10 && p.Y>=3 && p.Y<=10;
+        }
 
         internal LobbyReader(string siteDirectory)
         {
@@ -66,6 +80,8 @@ namespace Tide
                     {
                         var v = new float[samples.Length * 3];
                         for (int j = 0; j < v.Length; j++) v[j] = input.ReadByte();
+                        p.Core[k] = Subset(v, core);
+                        p.Team[k] = Subset(v, teamFace);
                         Normalize(v);
                         p.Shape[k] = v;
                     }
@@ -340,27 +356,39 @@ namespace Tide
         {
             internal string Id;
             internal float[][] Shape = new float[Variants][];
+            internal float[][] Core = new float[Variants][];
+            internal float[][] Team = new float[Variants][];
         }
 
-        private static int[] MakeNeighbors()
+        // Both masks preserve the sample order of the bundled descriptors.
+        private static float[] Subset(float[] source, Point[] points)
+        {
+            var v = new float[points.Length * 3];
+            for (int j=0, n=0; n<points.Length; j++)
+                if (samples[j]==points[n]) Array.Copy(source,j*3,v,n++*3,3);
+            if (!Normalize(v)) Array.Clear(v,0,v.Length);
+            return v;
+        }
+
+        private static int[] MakeNeighbors(Point[] points)
         {
             var edges = new List<int>();
-            for (int i = 0; i < samples.Length; i++)
-                for (int j = i+1; j < samples.Length; j++)
-                    if (Math.Abs(samples[i].X-samples[j].X) + Math.Abs(samples[i].Y-samples[j].Y) == 1)
+            for (int i = 0; i < points.Length; i++)
+                for (int j = i+1; j < points.Length; j++)
+                    if (Math.Abs(points[i].X-points[j].X) + Math.Abs(points[i].Y-points[j].Y) == 1)
                     { edges.Add(i*3); edges.Add(j*3); }
             return edges.ToArray();
         }
 
-        private static bool SimilarEdges(float[] a, float[] b)
+        private static bool SimilarEdges(float[] a, float[] b, int[] edges)
         {
             // A few broad bands of color may correlate strongly with an icon.
             // Verify detail along neighboring sample pairs before accepting it.
             float dot = 0, aa = 0, bb = 0;
-            for (int k = 0; k < neighbors.Length; k += 2)
+            for (int k = 0; k < edges.Length; k += 2)
                 for (int c = 0; c < 3; c++)
                 {
-                    int i = neighbors[k]+c, j = neighbors[k+1]+c;
+                    int i = edges[k]+c, j = edges[k+1]+c;
                     float da = a[i]-a[j], db = b[i]-b[j];
                     dot += da*db; aa += da*da; bb += db*db;
                 }
@@ -377,7 +405,8 @@ namespace Tide
         {
             float r = 0, g = 0, b = 0;
             for (int i = 0; i < v.Length; i += 3) { r += v[i]; g += v[i+1]; b += v[i+2]; }
-            r /= samples.Length; g /= samples.Length; b /= samples.Length;
+            int count = v.Length/3;
+            r /= count; g /= count; b /= count;
             float power = 0;
             for (int i = 0; i < v.Length; i += 3)
             {
@@ -390,11 +419,12 @@ namespace Tide
             return true;
         }
 
-        private static bool Sample(Pixels p, double cx, double cy, double width, double height, float[] v,bool faded=false)
+        private static bool Sample(Pixels p, double cx, double cy, double width, double height, float[] v,
+                                   bool faded=false, Point[] points=null)
         {
             double dx = width / Grid, dy = height / Grid;
             int n = 0;
-            foreach (Point point in samples)
+            foreach (Point point in points ?? samples)
             {
                 double x = cx + (point.X - 6.5) * dx, y = cy + (point.Y - 6.5) * dy;
                 int ax = (int)(x - dx*.24), bx = (int)(x + dx*.24);
@@ -409,11 +439,14 @@ namespace Tide
             return Normalize(v,faded);
         }
 
-        private void Score(float[] v, float[] scores)
+        private float Score(float[] v, float[] scores, Point[] points=null)
         {
+            bool inner = points==core, team = points==teamFace;
+            int[] edges = inner ? coreNeighbors : team ? teamNeighbors : neighbors;
+            float peak = 0;
             for (int i = 0; i < portraits.Count; i++)
             {
-                float[][] shapes = portraits[i].Shape;
+                float[][] shapes = inner ? portraits[i].Core : team ? portraits[i].Team : portraits[i].Shape;
                 for (int k = 0; k < shapes.Length; k++)
                 {
                     float[] z = shapes[k];
@@ -423,10 +456,12 @@ namespace Tide
                         a += z[j]*v[j]; b += z[j+1]*v[j+1]; c += z[j+2]*v[j+2];
                     }
                     float match = a+b+c;
-                    if (match > scores[i] && match >= .77f && !SimilarEdges(v, z)) match = .70f;
-                    scores[i] = Math.Max(scores[i], match);
+                    if (match > scores[i] && match >= .77f && !SimilarEdges(v, z, edges)) match = .70f;
+                    if(match>scores[i])scores[i]=match;
+                    if(match>peak)peak=match;
                 }
             }
+            return peak;
         }
 
         private string Winner(float[] scores, float threshold, float margin)
@@ -471,7 +506,20 @@ namespace Tide
                     }
                 item.Id = faded ? Winner(scores,.84f,.13f) : Winner(scores,.77f,.11f);
             }
-            if (slot >= 10 || (item.Id != null && Winner(scores, .82f, .11f) != null)) return item.Id;
+            if (slot >= 10)
+            {
+                if (item.Id != null) return item.Id;
+                // The face can sit above or below the centre of the team ring
+                // by about 5px at 720p. Stay within this row and require a
+                // strong match against all champions, including earlier offsets.
+                v = new float[teamFace.Length*3];
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++)
+                        if (Sample(p, x + dx*r.Width/48.0, y + dy*r.Height/12.0, r.Width*.84, r.Height*.84, v, points:teamFace))
+                            Score(v, scores, teamFace);
+                return item.Id = Winner(scores, .86f, .13f);
+            }
+            if (item.Id != null && Winner(scores, .82f, .11f) != null) return item.Id;
             // A weak center match can be a different champion when displaced.
             // Only keep it if it still wins after comparing all offsets.
             string provisional = item.Id;
@@ -479,8 +527,8 @@ namespace Tide
             // A vertically shifted bench portrait can score poorly at the
             // center even when its facial detail is intact. Retry the tight
             // descriptor at either vertical offset, retaining all competitors.
-            for (int dy = -1; dy <= 1; dy += 2)
-                if (Sample(p, x, y + dy*r.Height/16.0, r.Width*.57, r.Height*.57, v))
+            for (int dy = -1; dy <= 1; dy++)
+                if (Sample(p, x, y + dy*r.Height/16.0, r.Width*.57, r.Height*.57, v, faded))
                     Score(v, scores);
             item.Id = Winner(scores, .82f, .13f);
             if (item.Id != null) return item.Id;
@@ -517,7 +565,38 @@ namespace Tide
                         Score(v, scores);
             }
             if (provisional != null && Winner(scores, .77f, .11f) == provisional) return item.Id = provisional;
-            return item.Id = Winner(scores, .86f, .13f);
+            item.Id = Winner(scores, .86f, .13f);
+            if(item.Id!=null)return item.Id;
+
+            return item.Id = MatchCloseUp(p,r,scores);
+        }
+
+        private string MatchCloseUp(Pixels p, Rectangle r, float[] scores)
+        {
+            // A zoomed portrait can also be panned towards the face. Find the
+            // alignment first, then refine it with all champions competing.
+            // Even at 11/48 displacement the outer sample stays inside this
+            // slot (11/48 + 3.74/14 < 0.5), including the last bench slot.
+            var v = new float[core.Length*3];
+            double x = r.X + r.Width*.5, y = r.Y + r.Height*.5;
+            double sx = r.Width/48.0, sy = r.Height/48.0;
+            float best = 0;
+            int bx = 0, by = 0;
+            for(int dy=-10;dy<=10;dy+=2)
+                for(int dx=-10;dx<=10;dx+=2)
+                {
+                    if(!Sample(p,x+dx*sx,y+dy*sy,r.Width*.93,r.Height*.93,v,true,core))continue;
+                    float peak = Score(v,scores,core);
+                    if(peak>best){best=peak;bx=dx;by=dy;}
+                }
+            if(best<.70f)return null;
+            foreach(double scale in new[]{.84,.93,1.0})
+                for(int dy=by-1;dy<=by+1;dy++)
+                    for(int dx=bx-1;dx<=bx+1;dx++)
+                        if(Sample(p,x+dx*sx,y+dy*sy,r.Width*scale,r.Height*scale,v,true,core))
+                            Score(v,scores,core);
+            // For near-perfect matches use the normal bench separation.
+            return Winner(scores,.88f,.13f) ?? Winner(scores,.96f,.11f);
         }
 
         private sealed class Pixels

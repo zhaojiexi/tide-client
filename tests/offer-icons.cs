@@ -12,14 +12,14 @@ using Tide;
 
 class OfferIcons
 {
-    static Dictionary<string,int> cells;
-    static Bitmap atlas;
-    static Dictionary<string,string> names;
+    internal static Dictionary<string,int> cells;
+    internal static Bitmap atlas;
+    internal static Dictionary<string,string> names;
     static void Check(bool ok,string message)
     {
         if(!ok){Console.Error.WriteLine(message);Environment.Exit(1);}
     }
-    static Bitmap Icons(Size size,string[] ids)
+    internal static Bitmap Icons(Size size,string[] ids,bool compact=false)
     {
         var rect=CardReader.IconBand(size);
         var img=new Bitmap(rect.Width,rect.Height);
@@ -30,28 +30,28 @@ class OfferIcons
             g.PixelOffsetMode=PixelOffsetMode.HighQuality;
             for(int i=0;i<ids.Length;i++){
                 if(ids[i]=="")continue;
-                int k=cells["augments/"+ids[i]],side=(int)Math.Round(.088*size.Height);
-                int x=centers[i].X-rect.X-side/2, y=(int)Math.Round(.313*size.Height)-rect.Y-side/2;
+                int k=cells["augments/"+ids[i]],side=(int)Math.Round((compact?.128:.088)*size.Height);
+                int x=centers[i].X-rect.X-side/2, y=(int)Math.Round((compact?.288:.313)*size.Height)-rect.Y-side/2;
                 g.DrawImage(atlas,new Rectangle(x,y,side,side),k%24*52+1,k/24*52+1,50,50,GraphicsUnit.Pixel);
             }
         }
         return img;
     }
-    static Bitmap Titles(Size size,string[] ids,int offset=0,bool tags=false)
+    internal static Bitmap Titles(Size size,string[] ids,int offset=0,bool tags=false,bool compact=false)
     {
         var rect=CardReader.Band(size);
         var img=new Bitmap(rect.Width,rect.Height);
         var centers=CardReader.Anchors(size,ids.Length);
         using(var g=Graphics.FromImage(img))
-        using(var font=new Font("Microsoft YaHei",(float)(26*size.Height/1080.0),FontStyle.Bold,GraphicsUnit.Pixel))
+        using(var font=new Font("Microsoft YaHei",(float)((compact?20:26)*size.Height/1080.0),FontStyle.Bold,GraphicsUnit.Pixel))
         using(var fmt=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center}){
-            g.Clear(Color.FromArgb(38,39,52));
+            g.Clear(compact?Color.FromArgb(4,18,21):Color.FromArgb(38,39,52));
             g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
             for(int i=0;i<ids.Length;i++){
                 if(String.IsNullOrEmpty(ids[i]))continue;
-                float x=centers[i].X-rect.X, y=(float)(size.Height*.41-rect.Y)+offset;
+                float x=centers[i].X-rect.X, y=(float)(size.Height*(compact?.412:.41)-rect.Y)+offset;
                 g.DrawString(names[ids[i]],font,Brushes.Ivory,x,y,fmt);
-                if(tags && i<2){
+                if(compact || (tags && i<2)){
                     float w=size.Height*.032f;
                     g.FillRectangle(Brushes.Ivory,x-w/2,y+size.Height*.018f,w,size.Height*.013f);
                     if(i==0)g.FillRectangle(Brushes.Ivory,x+w*.65f,y+size.Height*.018f,w,size.Height*.013f);
@@ -60,6 +60,73 @@ class OfferIcons
         }
         return img;
     }
+    static void KdaTitles(string root)
+    {
+        var size=new Size(1920,1080);
+        var cards=new[]{"3085","1105","1386"};
+        using(var band=Titles(size,cards,0,true))
+        using(var strip=Icons(size,cards))
+        using(var conflict=Icons(size,new[]{"3085","1105","3132"})){
+            foreach(string title in new[]{"转得我眩晕了","转得我眩暈了","轉得我眩暈了"}){
+                var reader=new CardReader(names,(sheet,count,timeout)=>{
+                    Check(count==3,"Unexpected retry for a complete K/DA heading");
+                    return new[]{names["3085"],names["1105"],title};
+                });
+                var first=reader.Read(band,size);
+                Check(first.SequenceEqual(cards),"K/DA offer lost an exact heading "+title);
+                Check(reader.VerifyIcons(strip,size,first,root).SequenceEqual(cards),"K/DA icon rejected "+title);
+                reader.ForgetOffer();
+                Check(reader.VerifyIcons(conflict,size,reader.Read(band,size),root)[2]=="","K/DA title bypassed a distinct icon conflict");
+            }
+        }
+        Console.WriteLine("PASS K/DA offer, alternate glyphs and conflicting artwork");
+    }
+    static void SeparatorTitles(string root)
+    {
+        var size=new Size(1920,1080);
+        var cards=new[]{"2026","2018","1136"};
+        using(var band=Titles(size,cards,0,true))
+        using(var strip=Icons(size,cards))
+        using(var conflict=Icons(size,new[]{"2026","3132","1136"})){
+            foreach(string raw in new[]{"纯粹主义者 - 术师","纯粹主义者—术师","纯粹主义者术师","纯粹主义者一术师"}){
+                var reader=new CardReader(names,(sheet,count,timeout)=>new[]{names["2026"],raw,names["1136"]});
+                Check(reader.VerifyIcons(strip,size,reader.Read(band,size),root).SequenceEqual(cards),"Missed separator "+raw);
+                reader.ForgetOffer();
+                Check(reader.VerifyIcons(conflict,size,reader.Read(band,size),root)[1]=="","Separator bypassed icon veto");
+            }
+            // A genuine 一 takes precedence, including a future catalog match.
+            var extra=new Dictionary<string,string>(names){{"9001","纯粹主义者一术师"},{"9002","霜—焰"}};
+            var exact=new CardReader(extra,(sheet,count,timeout)=>new[]{"一起抱抱","纯粹主义者一术师","霜一焰"});
+            Check(exact.Read(band,size).SequenceEqual(new[]{"3149","9001","9002"}),"Literal 一 or new dash title lost");
+            var misplaced=new CardReader(names,(sheet,count,timeout)=>count==1?new[]{""}:
+                new[]{names["2026"],"纯粹一主义者术师",names["1136"]});
+            Check(misplaced.Read(band,size)[1]=="","Removed 一 outside a catalog separator");
+        }
+        Console.WriteLine("PASS catalog separators, literal 一, collision and conflicting icon");
+    }
+    static void PrismaticTitles(string root)
+    {
+        var size=new Size(1920,1080);
+        foreach(var cards in new[]{new[]{"1041","1329","1194"},new[]{"1041","3132","1329","1194"}}){
+            var raw=cards.Select(id=>(id=="3132" ? "" : "丨")+names[id]).ToArray();
+            var reader=new CardReader(names,(sheet,count,timeout)=>{
+                Check(count==cards.Length,"Prismatic title required isolated OCR");
+                return raw;
+            });
+            using(var band=Titles(size,cards))
+            using(var icons=Icons(size,cards)){
+                var first=reader.Read(band,size);
+                Check(first.SequenceEqual(cards) && reader.NeedsIconCheck,"Prismatic first pass missed a title");
+                Check(reader.VerifyIcons(icons,size,first,root).SequenceEqual(cards),"Prismatic slot mismatch");
+                if(cards.Length==3){
+                    reader.ForgetOffer();
+                    using(var conflict=Icons(size,new[]{"1041","3132","1194"}))
+                        Check(reader.VerifyIcons(conflict,size,reader.Read(band,size),root)[1]=="","Border bypassed icon veto");
+                }
+            }
+        }
+        Console.WriteLine("PASS glowing borders on all three titles and mixed four-card offers");
+    }
     static void DonationTitle(string root)
     {
         var size=new Size(1920,1080);
@@ -67,7 +134,7 @@ class OfferIcons
         using(var band=Titles(size,cards))
         using(var strip=Icons(size,cards))
         using(var conflict=Icons(size,new[]{"1116","3018","3131"})){
-            foreach(string raw in new[]{"捐赠","捐贈","1捐贈","１ 捐 贈","1捐赠"}){
+            foreach(string raw in new[]{"捐赠","捐贈","1捐贈","１ 捐 贈","1捐赠","丨捐赠"}){
                 var probe=new CardReader(names,(sheet,count,timeout)=>{
                     Check(count==3,"Normalized donation title unnecessarily retried");
                     return new[]{names["1116"],raw,names["3131"]};
@@ -78,7 +145,8 @@ class OfferIcons
                 probe.ForgetOffer();
                 Check(probe.VerifyIcons(conflict,size,probe.Read(band,size),root)[1]=="","Donation bypassed conflicting icon");
             }
-            foreach(string raw in new[]{"2捐贈","11捐贈","捐贈1","1大腕","1力量","贈"}){
+            foreach(string raw in new[]{"2捐贈","11捐贈","捐贈1","1大腕","1力量","贈",
+                    "丨大腕","丨丨精怪魔法","精怪丨魔法","精怪魔法丨","一精怪魔法","I精怪魔法"}){
                 var probe=new CardReader(names,(sheet,count,timeout)=>count==1 ?
                     new[]{""} : new[]{names["1116"],raw,names["3131"]});
                 Check(probe.Read(band,size).SequenceEqual(new[]{"1116","","3131"}),"Overbroad title correction "+raw);
@@ -86,9 +154,8 @@ class OfferIcons
         }
         Console.WriteLine("PASS donation title normalization, leading stroke and icon veto");
     }
-    static void DonationOffer(string root,string file,OfferIconReader verifier)
+    static void OriginalOffer(string root,string file,OfferIconReader verifier,string[] expected)
     {
-        var expected=new[]{"1072","3118","1384"};
         var reader=new CardReader(names);
         using(var frame=new Bitmap(file))
         using(var band=frame.Clone(CardReader.Band(frame.Size),PixelFormat.Format32bppArgb))
@@ -96,16 +163,47 @@ class OfferIcons
             foreach(bool rescan in new[]{false,true}){
                 reader.ForgetOffer();
                 var first=reader.Read(band,frame.Size,true,null,rescan);
-                Check(reader.NeedsIconCheck,"Donation offer did not request icon verification");
+                Check(reader.NeedsIconCheck,"Original offer did not request icon verification");
                 var result=reader.VerifyIcons(icons,frame.Size,first,root);
-                Check(result.SequenceEqual(expected),"Donation offer misread: "+String.Join(",",result));
+                Check(result.SequenceEqual(expected),"Original offer misread: "+String.Join(",",result));
                 Check(reader.Read(band,frame.Size,true,result,rescan).SequenceEqual(expected) &&
-                      !reader.NeedsIconCheck,"Stable donation offer changed or requested another check");
+                      !reader.NeedsIconCheck,"Stable offer changed or requested another check");
             }
-            Check(verifier.Verify(icons,frame.Size,expected,4)[2]=="","Shared artwork confirmed uncertain text");
-            Check(verifier.Verify(icons,frame.Size,expected,4,null,4)[2]=="1384","Large donation artwork missed");
+            if(expected[2]=="1384"){
+                Check(verifier.Verify(icons,frame.Size,expected,4)[2]=="","Shared artwork confirmed uncertain text");
+                Check(verifier.Verify(icons,frame.Size,expected,4,null,4)[2]=="1384","Large donation artwork missed");
+            }
         }
-        Console.WriteLine("PASS original donation offer [1072,3118,1384], stable frame, rescan and shared icon");
+        Console.WriteLine("PASS original offer [{0}], stable frame and rescan",String.Join(",",expected));
+    }
+    static void SharedIconConflict(string root)
+    {
+        // Exercise another shared symbol besides the one in the screenshot.
+        // Its leading variant clears the ordinary veto margin at this scale.
+        var size=new Size(1920,1080);
+        var cards=new[]{"3071","1103","1403"};
+        using(var band=Titles(size,cards))
+        using(var shared=Icons(size,new[]{"1004","1103","1403"}))
+        using(var distinct=Icons(size,new[]{"3132","1103","1403"})){
+            foreach(string retry in new[]{names["3071"],names["1004"],"黄铜爆","",null}){
+                int reads=0;
+                var reader=new CardReader(names,(sheet,count,timeout)=>{
+                    if(count==3)return cards.Select(id=>names[id]).ToArray();
+                    Check(count==1 && ++reads==1 && timeout<=300,"Unbounded shared-symbol retry");
+                    if(retry==null)throw new TimeoutException();
+                    return new[]{retry};
+                });
+                var result=reader.VerifyIcons(shared,size,reader.Read(band,size),root);
+                var expected=retry==names["3071"] ? cards : new[]{"","1103","1403"};
+                Check(reads==1 && result.SequenceEqual(expected),"Unexpected shared-symbol result "+String.Join(",",result));
+                Check(reader.Read(band,size,true,result).SequenceEqual(expected) && !reader.NeedsIconCheck,
+                      "Repeated shared-symbol retry on an unchanged frame");
+                reader.ForgetOffer();
+                Check(reader.VerifyIcons(distinct,size,reader.Read(band,size),root)[0]=="" && reads==1,
+                      "A distinct conflicting icon must still veto the title");
+            }
+        }
+        Console.WriteLine("PASS repeated exact title, shared symbol, disagreement, timeout and unique icon veto");
     }
     static void ExclamationTitles(string root)
     {
@@ -570,7 +668,14 @@ class OfferIcons
         // its central symbol with multiple cards in the bundled atlas.
         string[] ids={"3018","3132","3081"};
         DonationTitle(root);
-        if(args.Length>1)DonationOffer(root,args[1],verifier);
+        KdaTitles(root);
+        SeparatorTitles(root);
+        PrismaticTitles(root);
+        if(args.Length>1 && args[1]!="-")OriginalOffer(root,args[1],verifier,new[]{"1072","3118","1384"});
+        if(args.Length>2 && args[2]!="-")OriginalOffer(root,args[2],verifier,new[]{"3071","1103","1403"});
+        if(args.Length>3 && args[3]!="-")OriginalOffer(root,args[3],verifier,new[]{"2026","2018","1136"});
+        if(args.Length>4 && args[4]!="-")OriginalOffer(root,args[4],verifier,new[]{"1041","1329","1194"});
+        SharedIconConflict(root);
         ExclamationTitles(root);
         TemplateChecks(verifier);
         FailedOfferRetry(root);

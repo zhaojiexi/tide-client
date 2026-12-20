@@ -22,7 +22,6 @@ $options.hero = '157'
 $options.enabled = $true
 $options.panel = $true
 $options.bench = $true
-$options.held = [string[]]@()
 $stats = $assembly.GetType('Tide.OverlayData').GetConstructors($instance)[0].Invoke(
     @([string](Join-Path $root 'data\stats.json')))
 $scaleFor = $layout.GetMethod('Scale',$static)
@@ -162,7 +161,29 @@ try {
     }
     Write-Output 'PASS five team labels clear neighboring portraits at seven resolutions'
 
-    $options.held = [string[]]@('3081','2','3','4','5','6')
+    $benchSlot = $assembly.GetType('Tide.LobbyReader').GetMethod('Slot',$static)
+    $benchBadge = $artType.GetMethod('Bench',$instance)
+    foreach ($h in 720,1080,1440) {
+        $size = [Drawing.Size]::new([int]($h*16/9),$h)
+        $last = $benchSlot.Invoke($null,@($size,9))
+        $badge = $benchBadge.Invoke($art,@('526',$false,[single]($size.Width/1920)))
+        try {
+            $point = $atSlot.Invoke($null,@($last,$size,$badge.Size,$false))
+            $tag = [Drawing.Rectangle]::new($point,$badge.Size)
+            Assert-TideOverlay ($tag.Top -ge $last.Bottom -and $tag.Right -le $size.Width -and
+                [Math]::Abs(($tag.Left+$tag.Right)-($last.Left+$last.Right)) -le 1) "last bench label placement at $h"
+            $ink = 0
+            for ($y=3; $y -lt $badge.Height-3; ++$y) {
+                for ($x=3; $x -lt $badge.Width-3; ++$x) {
+                    $pixel = $badge.GetPixel($x,$y)
+                    if ($pixel.A -gt 160 -and [Math]::Max($pixel.R,$pixel.G) -gt 175) { ++$ink }
+                }
+            }
+            Assert-TideOverlay ($ink -gt 30) "Rell win rate missing in last bench slot at $h"
+        } finally { $badge.Dispose() }
+    }
+    Write-Output 'PASS Rell win rate drawn beneath slot 10 at three resolutions'
+
     foreach ($id in $heroes.Keys) {
         Assert-TideOverlay ($heightFor.Invoke($art,@($id,$options,$true)) -eq 511) "lobby must not reserve room for augments on hero $id"
         $records = $heroes[$id]['destinyItems']
@@ -173,7 +194,7 @@ try {
             Assert-TideOverlay (($rows[$i] -join ',') -eq ($sorted[$i] -join ',')) "wrong item, win rate or games for hero $id"
         }
         $height = $heightFor.Invoke($art,@($id,$options,$false))
-        Assert-TideOverlay ($height -eq (511+78+40+27*[Math]::Max(1,$rows.Length))) "missing or clipped destiny rows for $id"
+        Assert-TideOverlay ($height -eq 511) "game panel must not reserve space for a collection on hero $id"
         $maxHeight = [Math]::Max($maxHeight,$height)
     }
     foreach ($size in @([Drawing.Size]::new(720,480),[Drawing.Size]::new(1280,720),
@@ -185,12 +206,11 @@ try {
             $bounds = $boundsFor.Invoke($null,@($size,$scale,$false,$maxHeight,$dockLeft))
             $button = $buttonFor.Invoke($null,@($size,$scale,$false,$false,$dockLeft))
             $main = $mainFor.Invoke($null,@($size,$scale,$false,$dockLeft))
-            Assert-TideOverlay ($screen.Contains($bounds) -and $bounds.Contains($button) -and $bounds.Contains($main)) "six-held destiny panel at $size"
+            Assert-TideOverlay ($screen.Contains($bounds) -and $bounds.Contains($button) -and $bounds.Contains($main)) "compact game panel at $size"
         }
     }
     Write-Output "PASS destiny items for $($heroes.Count) heroes and full panel fit at five resolutions"
 } finally {
-    $options.held = [string[]]@()
     $art.Dispose()
 }
 
@@ -270,6 +290,11 @@ foreach ($cards in @($false,$true)) {
 # Feed the same samples that a finished screen read would produce. No timer,
 # foreground-window check, game process, or screen capture is started here.
 $layerType=$assembly.GetType('Tide.GameOverlay')
+Assert-TideOverlay ($null -eq $options.GetType().GetProperty('held',$instance)) 'settings still accept held cards'
+foreach ($member in 'HeldConfirmed','LastOffer','RecordHeld','ConfirmSlots','pressTimer','heldTracker','baselinePixels','tooltipReader') {
+    Assert-TideOverlay ($layerType.GetMember($member,$instance).Length -eq 0) "overlay still tracks picks via $member"
+}
+Write-Output 'PASS no pick tracking or pick notifications in the overlay'
 $notify=[Action[string,string,bool]]{ param($status,$hero,$reset) }
 $layer=$layerType.GetConstructors($instance)[0].Invoke(@($stats,$notify))
 try {
@@ -281,7 +306,6 @@ try {
     $kind.SetValue($layer,1)
     $layerType.GetField('inLobby',$instance).SetValue($layer,$true)
     $layerType.GetField('opt',$instance).SetValue($layer,$options)
-    $options.held=[string[]]@('321')
     $start.Invoke($layer,$null)
     $sample.Invoke($layer,@('157'))
     Assert-TideOverlay ($null -eq $shown.GetValue($layer)) 'do not accept a single observation'
@@ -302,11 +326,10 @@ try {
     $sample.Invoke($layer,@('22'))
     $sample.Invoke($layer,@('22'))
     Assert-TideOverlay ($shown.GetValue($layer) -eq '22' -and $layerType.GetField('hudConfirmed',$instance).GetValue($layer)) 'in-game player confirmation'
-    Assert-TideOverlay ($options.held.Count -eq 1 -and $options.held[0] -eq '321') 'hero retries kept held augments'
     $start.Invoke($layer,$null)
     $layerType.GetMethod('ClearLabels',$instance).Invoke($layer,$null)
     Assert-TideOverlay ($left.GetValue($layer) -eq 0) 'leaving the window cancels hero retry'
-    Write-Output 'PASS live hero confirmation, swaps, failed scans, cancellation and held records'
+    Write-Output 'PASS live hero confirmation, swaps, failed scans and cancellation'
 
     $track=$layerType.GetMethod('Track',$instance)
     $visible=$layerType.GetField('visible',$instance)
@@ -329,16 +352,32 @@ try {
     Write-Output 'PASS stable label through partial reroll, confirmation and close'
 
     $accept=$layerType.GetMethod('AcceptOffer',$instance)
-    $base=$layerType.GetField('baselineIds',$instance)
-    $base.SetValue($layer,$initial)
+    $due=$layerType.GetField('nextScan',$instance)
+    $bonus=[string[]]@('3085','1105','1386')
+    foreach ($attempt in 1,2) {
+        $due.SetValue($layer,[long]480)
+        $accept.Invoke($layer,(,$bonus))
+        Assert-TideOverlay ($due.GetValue($layer) -eq 0 -and !($visible.GetValue($layer) -join '')) 'confirm new or reopened cards on the next tick without guessing'
+        $due.SetValue($layer,[long]240)
+        $accept.Invoke($layer,(,$bonus))
+        Assert-TideOverlay ($due.GetValue($layer) -eq 240 -and ($visible.GetValue($layer) -join ',') -eq '3085,1105,1386') 'K/DA titles visible, normal scan interval restored'
+        $accept.Invoke($layer,(,[string[]]@()))
+        $accept.Invoke($layer,(,[string[]]@()))
+        Assert-TideOverlay ($visible.GetValue($layer).Length -eq 0) 'hidden cards must not retain badges'
+    }
+    Write-Output 'PASS fast confirmation for new and reopened K/DA offers'
+    $accept.Invoke($layer,(,$initial))
+    $accept.Invoke($layer,(,$initial))
+    Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq '1001,3132,3081') 'confirm ordinary offer before map skills'
     $skills=[string[]]@('3170','3171','3172')
     $accept.Invoke($layer,(,$skills))
-    Assert-TideOverlay ($null -eq $base.GetValue($layer) -and !($visible.GetValue($layer) -join '')) 'map skill invalidates ordinary baseline and needs two frames'
+    Assert-TideOverlay (!($visible.GetValue($layer) -join '')) 'map skills replace ordinary labels and need two frames'
     $accept.Invoke($layer,(,$skills))
     Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq '3170,3171,3172') 'show three confirmed map choices'
     $accept.Invoke($layer,(,$final))
+    Assert-TideOverlay (!($visible.GetValue($layer) -join '')) 'ordinary cards replace map labels and need two frames'
     $accept.Invoke($layer,(,$final))
-    Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq '1001,2005,2115' -and ($options.held -join ',') -eq '321') 'switch pools without changing held augments'
+    Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq '1001,2005,2115') 'switch back to ordinary cards'
     Write-Output 'PASS map cards and normal offers remain independent'
 } finally { $layer.Dispose() }
 
@@ -354,16 +393,15 @@ $folder=[string](Join-Path $root ('bin\tests\session-'+[Guid]::NewGuid().ToStrin
 $handle=[IntPtr]12345
 $messages=[Collections.Generic.List[string]]::new()
 $post=[Action[string,string,bool]]{param($status,$hero,$reset) if ($hero) { $messages.Add($hero) }}
-$heldMessages=[Collections.Generic.List[string]]::new()
-$onHeld={param($hero,$ids,$revision) $heldMessages.Add("$hero/$revision/"+($ids -join ',')) } -as $layerType.GetField('HeldConfirmed',$instance).FieldType
 $configure=$layerType.GetMethod('Configure',$instance)
-$savedHeld=$sessionType.GetProperty('Held',$instance)
-function Send-TideSession([string]$Champion,[int]$Revision,[int]$Game,[string[]]$Ids=@(),[bool]$Lock=$false) {
+$cache=Join-Path $folder 'session-hero.txt'
+Assert-TideOverlay ($null -eq $sessionType.GetProperty('Held',$instance) -and
+                    $null -eq $sessionType.GetProperty('Removed',$instance)) 'session still exposes card collections'
+function Send-TideSession([string]$Champion,[int]$Revision,[int]$Game,[bool]$Lock=$false) {
     $settings=[Activator]::CreateInstance($assembly.GetType('Tide.OverlayOptions'),$true)
     $settings.hero=$Champion
     $settings.enabled=$settings.panel=$settings.cards=$true
     $settings.manual=$Lock
-    $settings.held=$Ids
     $settings.sessionRevision=$Revision
     $settings.gameRevision=$Game
     $configure.Invoke($layer,@($settings))
@@ -381,11 +419,15 @@ try {
         Assert-TideOverlay ($null -eq $readHero.Invoke($session,$null)) 'one sample cannot be persisted'
         $sample.Invoke($layer,@('21'))
         Send-TideSession '21' 2 1
-        Send-TideSession '21' 5 1 @('3078','3262','3081')
-        Send-TideSession '21' 6 1 @('3078','3262')
+        $accept.Invoke($layer,(,$initial))
+        $accept.Invoke($layer,(,$initial))
+        Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq '1001,3132,3081') 'in-game offer labels still appear'
+        $accept.Invoke($layer,(,[string[]]@()))
+        $accept.Invoke($layer,(,[string[]]@()))
+        Assert-TideOverlay ($visible.GetValue($layer).Length -eq 0) 'closed offer labels cleared in game'
     } finally { $layer.Dispose() }
     Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '21') 'closing the assistant preserves the confirmed hero'
-    Assert-TideOverlay (($savedHeld.GetValue($session) -join ',') -eq '3078,3262') 'persist only the confirmed, non-removed picks in order'
+    Assert-TideOverlay ([IO.File]::ReadAllText($cache) -ceq '12345 123 456 21') 'only game identity and the confirmed champion may persist'
     foreach ($other in @(
         $sessionCtor.Invoke(@($folder,[IntPtr]12346,123,[long]456)),
         $sessionCtor.Invoke(@($folder,$handle,124,[long]456)),
@@ -393,70 +435,30 @@ try {
         $sessionCtor.Invoke(@($folder,$handle,123,[long]0))
     )) {
         Assert-TideOverlay ($null -eq $readHero.Invoke($other,$null)) 'reject a different game or incomplete identity'
-        Assert-TideOverlay (!$savedHeld.GetValue($other).Length) 'a different game must not receive picks'
     }
+
+    # Older versions saved two more fields containing chosen and removed IDs.
+    # Reopen the same game and verify the legacy fields are erased on disk.
+    [IO.File]::WriteAllText($cache,'12345 123 456 21 3078,3262 3081')
     $messages.Clear()
     $layer=$layerType.GetConstructors($instance)[0].Invoke(@($stats,$post))
     try {
         $kind.SetValue($layer,2)
-        $layerType.GetField('HeldConfirmed',$instance).SetValue($layer,$onHeld)
         $restored=$sessionCtor.Invoke(@($folder,$handle,123,[long]456))
         $beginGame.Invoke($layer,@($handle,[long]100,$restored))
         Assert-TideOverlay ($shown.GetValue($layer) -eq '21' -and $messages.Count -eq 1 -and $messages[0] -eq '21') 'relaunch immediately syncs the confirmed champion'
+        Assert-TideOverlay ([IO.File]::ReadAllText($cache) -ceq '12345 123 456 21') 'upgrade did not erase old card records'
         Assert-TideOverlay (!$hudConfirmed.GetValue($layer)) 'keep verifying a restored portrait'
-        Send-TideSession '21' 0 0
-        Assert-TideOverlay (!$heldMessages.Count) 'do not transmit picks before the WebView acknowledges this game'
         Send-TideSession '21' 1 1
-        Send-TideSession '21' 1 1
-        Assert-TideOverlay ($heldMessages.Count -eq 1 -and $heldMessages[0] -eq '21/1/3078,3262') 'restore once at the acknowledged revision'
-        Send-TideSession '21' 3 1 @('3078','3262')
-        Send-TideSession '21' 4 1 @('3262')
-        Send-TideSession '21' 3 1 @('3078','3262')
-        $record=$layerType.GetMethod('RecordHeld',$instance)
-        $record.Invoke($layer,@([string[]]@('3078','3081'),[long]1000))
-        Assert-TideOverlay ($heldMessages.Count -eq 1) 'manual removals before and after restart block automatic re-addition'
-        Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '21' -and ($savedHeld.GetValue($session) -join ',') -eq '3262') 'ignore late, stale WebView snapshots after manual removal'
-        Send-TideSession '21' 5 2
-        $record.Invoke($layer,@([string[]]@('3078','3262','3081'),[long]1100))
-        Assert-TideOverlay ($heldMessages.Count -eq 1 -and $readHero.Invoke($session,$null) -eq '21' -and !$savedHeld.GetValue($session).Length) 'reset removes picks and prevents a HUD re-add'
-        $confirm=$layerType.GetMethod('ConfirmSlots',$instance)
-        $row=[string[]]@('3170','1063','3081','','','')
-        $confirm.Invoke($layer,@($row,[long]2000))
-        $confirm.Invoke($layer,@([string[]]@('3170','','3081','1063','',''),[long]2500))
-        Assert-TideOverlay ($heldMessages.Count -eq 1) 'reject a moved glyph, a map skill and a removed pick'
-        $confirm.Invoke($layer,@($row,[long]12000))
-        $confirm.Invoke($layer,@($row,[long]15000))
-        Assert-TideOverlay ($heldMessages.Count -eq 1) 'stale observations cannot confirm a pick'
-        $confirm.Invoke($layer,@($row,[long]15500))
-        Assert-TideOverlay ($heldMessages.Count -eq 2 -and $heldMessages[1] -eq '21/5/1063') 'recover only the stable ordinary pick without a previous offer'
-        Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '21' -and ($savedHeld.GetValue($session) -join ',') -eq '1063') 'persist before the WebView responds'
-        # An options render queued before the pick can arrive after the
-        # native callback. Only an advanced revision may remove this ID.
-        Send-TideSession '21' 5 2
-        Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '21' -and ($savedHeld.GetValue($session) -join ',') -eq '1063') 'same-revision options erased a confirmed pick'
-        Assert-TideOverlay (!($sessionType.GetProperty('Removed',$instance).GetValue($session) -contains '1063')) 'stale echo blocked automatic recovery'
-        Send-TideSession '21' 6 2 @('1063')
-        Send-TideSession '21' 7 2
-        $record.Invoke($layer,@([string[]]@('1063'),[long]17000))
-        Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '21' -and !$savedHeld.GetValue($session).Length -and $heldMessages.Count -eq 2) 'newer manual removal still wins'
-        $record.Invoke($layer,@([string[]]@('2083'),[long]18000))
-        $record.Invoke($layer,@([string[]]@('3131'),[long]18700))
-        Send-TideSession '21' 8 2 @('2083')
-        Assert-TideOverlay ($heldMessages.Count -eq 5 -and $heldMessages[4] -eq '21/8/2083,3131') 'resend second pick at acknowledged revision'
-        Send-TideSession '21' 9 2 @('2083','3131')
-        Send-TideSession '21' 10 2 @('3131')
-        Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '21' -and ($savedHeld.GetValue($session) -join ',') -eq '3131' -and $heldMessages.Count -eq 5) 'manual removal after a batched acknowledgement'
-        $record.Invoke($layer,@([string[]]@('3018'),[long]19000))
-        Send-TideSession '21' 11 3
-        Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '21' -and !$savedHeld.GetValue($session).Length -and $heldMessages.Count -eq 6) 'reset discards unacknowledged picks'
-        Write-Output 'PASS stale same-revision snapshot, acknowledgement and explicit removal'
-        Write-Output 'PASS slot recovery across missing offers, cooldown, removals and immediate persistence'
+        Send-TideSession '157' 0 1 $true
+        Send-TideSession '157' 2 0 $true
+        Assert-TideOverlay ($shown.GetValue($layer) -eq '21') 'stale session or game revisions must not lock another hero'
         $sample.Invoke($layer,@('22'))
         Assert-TideOverlay ($shown.GetValue($layer) -eq '21') 'do not replace a restored champion on one observation'
         $sample.Invoke($layer,@('22'))
         Assert-TideOverlay ($hudConfirmed.GetValue($layer) -and $readHero.Invoke($session,$null) -eq '22') 'confirmed HUD overrides the saved champion'
         foreach ($manual in @($true,$false)) {
-            Send-TideSession '157' 12 3 @() $manual
+            Send-TideSession '157' 3 1 $manual
             if ($manual) { Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '157') 'explicit manual choice persists' }
             else { Assert-TideOverlay ($null -eq $readHero.Invoke($session,$null)) 'unlocking removes a manual choice' }
         }
@@ -465,30 +467,21 @@ try {
         $endGame.Invoke($layer,$null)
         Assert-TideOverlay ($null -eq $readHero.Invoke($session,$null)) 'end of game clears the confirmed hero'
     } finally { $layer.Dispose() }
-    Write-Output 'PASS same-game hero and picks, revision handshake, manual removals, reset, HUD correction, lock and cleanup'
+    Write-Output 'PASS hero-only session, legacy card removal, stale revisions, HUD correction, lock and cleanup'
 
     # A restored portrait can be corrected before the WebView echoes the original hero.
-    $sessionType.GetMethod('Save',$instance).Invoke($session,@('21',[string[]]@('3078','3262'),[string[]]@('3081')))
-    $heldMessages.Clear()
+    $sessionType.GetMethod('Save',$instance).Invoke($session,@('21'))
     $layer=$layerType.GetConstructors($instance)[0].Invoke(@($stats,$post))
     try {
         $kind.SetValue($layer,2)
-        $layerType.GetField('HeldConfirmed',$instance).SetValue($layer,$onHeld)
         $restored=$sessionCtor.Invoke(@($folder,$handle,123,[long]456))
         $beginGame.Invoke($layer,@($handle,[long]100,$restored))
         $sample.Invoke($layer,@('22'))
         $sample.Invoke($layer,@('22'))
         Send-TideSession '21' 1 1
-        Assert-TideOverlay (!$heldMessages.Count) 'do not send restored picks to a superseded champion'
+        Assert-TideOverlay ($shown.GetValue($layer) -eq '22') 'a late echo must not replace the corrected champion'
         Send-TideSession '22' 2 1
-        Send-TideSession '22' 2 1
-        Assert-TideOverlay ($heldMessages.Count -eq 1 -and $heldMessages[0] -eq '22/2/3078,3262') 'restore picks once at the corrected champion revision'
-        Send-TideSession '22' 4 1 @('3078','3262')
-        Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '22' -and ($savedHeld.GetValue($session) -join ',') -eq '3078,3262') 'persist corrected champion and restored picks'
-        Send-TideSession '22' 5 1 @('3262')
-        Send-TideSession '22' 4 1 @('3078','3262')
-        $record.Invoke($layer,@([string[]]@('3078','3081'),[long]1100))
-        Assert-TideOverlay ($heldMessages.Count -eq 1 -and $readHero.Invoke($session,$null) -eq '22' -and ($savedHeld.GetValue($session) -join ',') -eq '3262') 'manual removals before and after correction override stale echoes and HUD reads'
+        Assert-TideOverlay ([IO.File]::ReadAllText($cache) -ceq '12345 123 456 22') 'only the corrected champion persists'
     } finally { $layer.Dispose() }
     Write-Output 'PASS HUD correction before same-game restore acknowledgement'
 
@@ -507,23 +500,23 @@ try {
         foreach($id in '234','234'){$sample.Invoke($layer,@($id))}
         $kind.SetValue($layer,2)
         $beginGame.Invoke($layer,@($handle,[long]100,$session))
-        Send-TideSession '234' 1 1 @('3078')
+        Send-TideSession '234' 1 1
         $messages.Clear()
         foreach($id in '887','887','22','22','887','887'){$sample.Invoke($layer,@($id))}
         $clearLabels.Invoke($layer,$null)
         $refresh.Invoke($layer,$null)
         foreach($id in '887','887'){$sample.Invoke($layer,@($id))}
         Assert-TideOverlay (!$messages.Count -and $shown.GetValue($layer) -eq '234' -and !$shouldRead.Invoke($layer,$later)) 'possession or refocus changed the lobby hero'
-        Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '234' -and ($savedHeld.GetValue($session) -join ',') -eq '3078') 'possession replaced the saved hero or picks'
+        Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '234') 'possession replaced the saved hero'
     } finally { $layer.Dispose() }
 
     foreach($saved in '234','887'){
-        $sessionType.GetMethod('Save',$instance).Invoke($session,@($saved,[string[]]@('3078'),[string[]]@('3081')))
+        $sessionType.GetMethod('Save',$instance).Invoke($session,@($saved))
         $layer=$layerType.GetConstructors($instance)[0].Invoke(@($stats,$post))
         try {
             $kind.SetValue($layer,2)
             $beginGame.Invoke($layer,@($handle,[long]100,$session))
-            Send-TideSession $saved 1 1 @('3078')
+            Send-TideSession $saved 1 1
             $messages.Clear()
             foreach($id in '887','887'){$sample.Invoke($layer,@($id))}
             if($saved -eq '234'){
@@ -534,10 +527,10 @@ try {
             foreach($id in '234','22','22','234'){$sample.Invoke($layer,@($id))}
             Assert-TideOverlay (!$messages.Count -and $shown.GetValue($layer) -eq '887') 'isolated Viego or unrelated portraits must not override a confirmed hero'
             $sample.Invoke($layer,@('234'))
-            Send-TideSession '234' 2 1 @('3078')
+            Send-TideSession '234' 2 1
             Assert-TideOverlay (($messages -join ',') -eq '234' -and !$shouldRead.Invoke($layer,$later)) 'two Viego frames should restore once and stop checking'
-            Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '234' -and ($savedHeld.GetValue($session) -join ',') -eq '3078') 'correcting a borrowed portrait lost picks'
-            Send-TideSession '22' 3 1 @('3078') $true
+            Assert-TideOverlay ($readHero.Invoke($session,$null) -eq '234') 'correcting a borrowed portrait did not persist Viego'
+            Send-TideSession '22' 3 1 $true
             $refresh.Invoke($layer,$null)
             foreach($id in '234','234'){$sample.Invoke($layer,@($id))}
             Assert-TideOverlay ($shown.GetValue($layer) -eq '22' -and !$shouldRead.Invoke($layer,$later)) 'manual selection overrides Viego recovery'
@@ -562,6 +555,6 @@ try {
     } finally { $layer.Dispose() }
     Write-Output 'PASS Viego possession, trades, refocus, restart, recovery, card rescan, manual lock and next match'
 } finally {
-    [IO.File]::Delete((Join-Path $folder 'session-hero.txt'))
+    [IO.File]::Delete($cache)
     [IO.Directory]::Delete($folder)
 }

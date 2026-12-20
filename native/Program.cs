@@ -78,6 +78,7 @@ namespace Tide
                 @"Local\TideMayhemPreview.Activate",out first))
             {
                 if(!first){activate.Set();return 0;}
+                SessionHero.Migrate(AppHome);
                 return ShowWindow(activate);
             }
         }

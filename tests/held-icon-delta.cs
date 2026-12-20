@@ -33,8 +33,108 @@ class HeldIconDelta
     static int passed;
     static void Check(bool ok, string label)
     {
-        if (!ok) throw new Exception(label);
+        if (!ok) { Console.Error.WriteLine("FAIL "+label); Environment.Exit(1); }
         ++passed;
+    }
+
+    static void PressedOffers(HeldIconReader reader,string[] ids)
+    {
+        string[] empty=new string[0];
+        foreach(int h in new[]{720,1080,1440}){
+            Size size=new Size(h*16/9,h);
+            double unit=h/1080.0;
+            int side=(int)Math.Round(41*unit);
+            var area=HeldIconReader.Area(size);
+            using(var bg=Canvas(size)){
+                byte[] before=HeldIconReader.Baseline(bg,size);
+                int changed=0,confirmed=0;
+                for(int i=0;i<ids.Length;i++){
+                    int count=3+i%2,at=(i/2)%count,cell=i%6;
+                    var choice=Enumerable.Range(0,count).Select(j=>ids[(i+j+ids.Length-at)%ids.Length]).ToArray();
+                    var press=new OfferPress();
+                    var tracker=new HeldTracker();
+                    var blank=new string[count];
+                    int x=(int)Math.Round(size.Width*.5+(at-(count-1)*.5)*h*.342);
+                    Check(press.Watch(blank,0,100,choice,choice),"first verified frame");
+                    tracker.Observe(blank,0,100,empty,choice,choice);
+                    press.Sample(false,0,0,size.Width,h,105);
+                    press.Sample(true,x,h/2,size.Width,h,130);
+                    Check(press.For(choice,155)==null,"click before close");
+                    press.Watch(blank,1,200);tracker.Observe(blank,1,200,empty,choice,empty);
+                    press.Watch(empty,2,330);tracker.Observe(empty,2,330,empty,choice,empty);
+                    string[] due=tracker.Due(500);
+                    string pick=press.For(due,500);
+                    Check(pick==ids[i],"wrong fast pick "+ids[i]);
+                    using(var after=(Bitmap)bg.Clone()){
+                        int left=(int)Math.Round(size.Width*.5-428*unit)+(int)Math.Round(46*unit*(cell%3))-area.Left-side/2;
+                        int top=(int)Math.Round(1002*unit)+(int)Math.Round(46*unit*(cell/3))-area.Top-side/2;
+                        Stamp(after,pick,left,top,side,195);
+                        int slot;ulong ink;
+                        var id=reader.MatchOffer(after,size,due,empty,before,pick,out slot,out ink);
+                        Check(id==pick && (slot<0 || slot==cell),"bad first reading "+h+"/"+pick);
+                        if(slot>=0)changed++;
+                        Check(tracker.Verify(id,500,slot,ink)==null,"single sample recorded");
+                        id=reader.MatchOffer(after,size,tracker.Due(680),empty,before,press.For(due,680),out slot,out ink);
+                        Check(tracker.Verify(id,680,slot,ink)==pick && !tracker.Pending,"confirmation "+h+"/"+pick);
+                        confirmed++;
+                    }
+                }
+                Console.WriteLine("{0}p fast picks confirmed={1}, new cell={2}, strict icon fallback={3}",h,confirmed,changed,confirmed-changed);
+            }
+        }
+    }
+
+    static void PressSafety(HeldIconReader reader)
+    {
+        var screen=new Size(1920,1080);
+        var roi=HeldIconReader.Area(screen);
+        int x=512-roi.X,y=982-roi.Y;
+        string[] cards={"1038","2083","3018"},empty=new string[0];
+        using(var bg=Canvas(screen))
+        using(var after=Canvas(screen)){
+            int slot;ulong ink;
+            var before=HeldIconReader.Baseline(bg,screen);
+            // A deliberately different shape has no usable atlas match.
+            // It must still require the selected card and a stable new cell.
+            Box(after,x+6,y+6,7,28,160);
+            Box(after,x+6,y+6,25,5,160);
+            Box(after,x+21,y+16,6,17,160);
+            Check(reader.MatchNew(after,screen,cards,empty,before)==null,"unknown glyph without press");
+            Check(reader.MatchOffer(after,screen,cards,empty,before,"1038",out slot,out ink)=="1038" &&
+                  slot==0 && ink!=0,"new glyph with different art");
+            var tracker=new HeldTracker();
+            tracker.Observe(cards,0,100,empty);tracker.Observe(cards,1,200,empty);tracker.Observe(empty,2,350,empty);
+            Check(tracker.Verify("1038",500,0,ink)==null && tracker.Verify("1038",650,1,ink)==null &&
+                  tracker.Verify("1038",800,1,~ink)==null,"changed slot or unstable animation");
+            Check(tracker.Verify("1038",950,1,~ink)=="1038","stable subsequent evidence");
+            Stamp(after,"1038",x+46,y,41);
+            Check(reader.MatchOffer(after,screen,cards,empty,before,"1038",out slot,out ink)==null && slot<0,
+                  "two additions must not resolve shared glyph");
+            using(var light=Canvas(screen)){
+                Box(light,x+9,y+7,21,26,173);
+                Check(reader.MatchNew(light,screen,cards,empty,before,"1038")==null,"solid panel");
+                Box(light,0,0,light.Width,light.Height,76);
+                Check(reader.MatchNew(light,screen,cards,empty,before,"1038")==null,"whole HUD brightened");
+            }
+            Stamp(bg,"2083",x,y,41);
+            before=HeldIconReader.Baseline(bg,screen);
+            using(var moved=Canvas(screen)){
+                Stamp(moved,"1038",x+46,y,41);
+                Check(reader.MatchNew(moved,screen,cards,empty,before,"1038")==null,"moved old cell");
+                Stamp(moved,"2083",x,y,41);
+                Check(reader.MatchOffer(moved,screen,new[]{"1038","3018","3132"},new[]{"2083"},before,"1038",out slot,out ink)=="1038"
+                      && slot==1,"same art on an existing pick and a new pick");
+            }
+        }
+        var press=new OfferPress();
+        press.Watch(cards,0,100);
+        press.Sample(false,0,0,1920,1080,110);
+        press.Sample(true,590,415,1920,1080,155);
+        var rerolled=new[]{"1038","2083","3132"};
+        press.Watch(new[]{"1038","2083",""},0,200,rerolled,rerolled);
+        press.Watch(empty,1,350);
+        Check(press.For(cards,600)==null && press.For(rerolled,600)==null,"click crossed a reroll");
+        Console.WriteLine("PASS new art, existing twin, unstable, moved, bright, solid and rerolled cells");
     }
 
     static void Main(string[] args)
@@ -268,6 +368,8 @@ class HeldIconDelta
         var stats=new JavaScriptSerializer{MaxJsonLength=33554432}.Deserialize<Dictionary<string,object>>(
             File.ReadAllText(Path.Combine(root,"data","stats.json")));
         var all=(Dictionary<string,object>)stats["augments"];
+        PressSafety(reader);
+        PressedOffers(reader,all.Keys.OrderBy(int.Parse).ToArray());
         var shuffle=new Random(1394);
         var clutter=new Random(129);
         using(var bg=Canvas(game))

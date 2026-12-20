@@ -3,8 +3,7 @@ using System.Linq;
 
 namespace Tide
 {
-    // UI thread only. A press disambiguates lookalike candidates in one
-    // confirmed offer. It is never itself a pick or a reason to open a check.
+    // UI thread only. A press identifies a candidate, never a pick by itself.
     internal sealed class OfferPress
     {
         private string[] cards;
@@ -17,8 +16,19 @@ namespace Tide
             cards=null;slot=-1;ready=false;pressedAt=closedAt=0;
         }
 
-        internal bool Watch(string[] visible,int misses,long now)
+        internal bool Watch(string[] visible,int misses,long now,string[] reference=null,string[] checkedOffer=null)
         {
+            // Use the same pre-OCR HUD and complete offer as the fast-pick
+            // tracker. This also invalidates an old click on the first reroll
+            // frame, while the changed badge is waiting for confirmation.
+            if(misses==0 && checkedOffer!=null && reference!=null &&
+               checkedOffer.SequenceEqual(reference) && checkedOffer.All(id=>!String.IsNullOrEmpty(id)))
+                visible=checkedOffer;
+            else if(misses==0 && cards!=null && checkedOffer!=null &&
+                    (checkedOffer.Length!=cards.Length || Enumerable.Range(0,cards.Length)
+                     .Any(i=>!String.IsNullOrEmpty(checkedOffer[i]) && checkedOffer[i]!=cards[i]))){
+                Clear();return false;
+            }
             if(misses!=0 || HeldTracker.Fading(cards,visible)){
                 if(closedAt==0)closedAt=now;
                 if(slot<0 || closedAt-pressedAt>1500)Clear();
@@ -66,6 +76,8 @@ namespace Tide
         private string[] offered=Empty, pending=Empty;
         private bool singleFrame;
         private string prior;
+        private int priorSlot;
+        private ulong priorInk;
         private long next, deadline, lastFull;
         private int attempts;
         internal bool Pending { get { return pending.Length>0; } }
@@ -75,6 +87,7 @@ namespace Tide
         {
             offered=pending=Empty;
             prior=null;
+            priorSlot=-1;priorInk=0;
             next=deadline=lastFull=0;
             attempts=0;singleFrame=false;
         }
@@ -138,14 +151,23 @@ namespace Tide
             if(now>deadline && pending.Length>0)Clear();
             return pending.Length>0 && now>=next ? (string[])pending.Clone() : Empty;
         }
-        internal string Verify(string id,long now)
+        // A click-assisted reading must repeat in the same HUD cell with
+        // the same strokes. Do not combine two different animated patches.
+        private static int Bits(ulong value)
+        {
+            int count=0;
+            while(value!=0){value&=value-1;count++;}
+            return count;
+        }
+        internal string Verify(string id,long now,int slot=-1,ulong ink=0)
         {
             if(Due(now).Length==0)return null;
-            if(!pending.Contains(id))id=null;
-            if(id!=null && prior==id){Clear();return id;}
+            if(!pending.Contains(id) || slot>=6 || (slot>=0 && ink==0))id=null;
+            if(id!=null && prior==id && slot==priorSlot &&
+               (slot<0 || Bits(ink&priorInk)*4>=Bits(ink|priorInk)*3)){Clear();return id;}
             // Allow one confirmation if a late HUD animation first matched on scan four.
             if(++attempts>=4 && (attempts>4 || id==null)){Clear();return null;}
-            prior=id;
+            prior=id;priorSlot=slot;priorInk=ink;
             next=now+(id!=null?120:attempts==1?250:1350);
             return null;
         }

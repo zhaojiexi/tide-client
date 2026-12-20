@@ -24,7 +24,7 @@ namespace Tide
         private Task<OverlayData> pendingData;
         private string layerPath;
         private int optionsRevision;
-        private OverlayOptions overlayOptions = new OverlayOptions { hero = "157", opacity = 1, held = new string[0], candidates = new string[0] };
+        private OverlayOptions overlayOptions = new OverlayOptions { hero = "157", opacity = 1, candidates = new string[0] };
         private bool busy;
         private bool clientBusy;
         private ReleaseUpdater.Package offered;
@@ -237,19 +237,6 @@ namespace Tide
             browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(message));
             Program.SmokeLog("Overlay: "+status);
         }
-        private void NotifyHeld(string hero,string[] ids,int revision)
-        {
-            if (stopping.IsCancellationRequested) return;
-            var message=new { type="confirmed-held", hero=hero, ids=ids, revision=revision };
-            browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(message));
-        }
-        private void NotifyOffer(string hero,string[] ids,int revision)
-        {
-            if(stopping.IsCancellationRequested)return;
-            var message=new { type="last-offer", hero=hero, ids=ids, revision=revision };
-            browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(message));
-        }
-
         private async Task ConfigureOverlay(string input)
         {
             try
@@ -272,8 +259,6 @@ namespace Tide
                     if(gameLayer==null){
                         gameLayer=new GameOverlay(data,OverlayStatus);
                         gameLayer.OpenMain+=RestoreWindow;
-                        gameLayer.HeldConfirmed+=NotifyHeld;
-                        gameLayer.LastOffer+=NotifyOffer;
                     } else gameLayer.UpdateData(data);
                     gameLayer.Configure(value);
                 }
@@ -564,14 +549,7 @@ namespace Tide
                     result.destinyDetail=!!get('#modal .destiny') &&
                         document.querySelectorAll('#modal .destiny .item-row').length===rows.length;
                     click('#modal [data-do=close]');
-                    receiveHeld({hero:state.hero,id:'3081',revision:sessionRevision});
-                    result.destinyHeld=!!get('.right-panel .destiny') &&
-                        document.querySelectorAll('.right-panel .destiny .item-row').length===Math.min(3,rows.length);
-                    action('page','pairs');
-                    result.destinyPairs=!!get('.collection .destiny');
-                    action('page','rank');
-                    click('[data-do=reset]');
-                    result.destinyClear=!get('.destiny-summary') && state.held.length===0;
+                    result.noCollection=!('held' in state) && !get('.held,.collection,[data-do=held],[data-do=unhold]');
                     result.dataBar=!!get('.data-bar .data-check') && !!get('#home-auto-update') &&
                         get('.data-bar .data-times').innerText.includes(data.date) &&
                         get('.data-bar .data-times').innerText.includes(beijingTime(data.build));
@@ -596,34 +574,16 @@ namespace Tide
                     action('buildPage','skills'); result.skill=!!get('.item-row.skill');
                     action('buildPage','boots'); result.boots=!!get('.build-details .item-row');
                     action('page','rank'); click('[data-do=heroes]'); action('hero','157');
-                    const heldId=String(hero().pairs[0][0]);
-                    const picked={hero:state.hero,id:heldId,revision:sessionRevision};
-                    receiveOffer({hero:state.hero,ids:[heldId,String(hero().pairs[0][1])],revision:sessionRevision});
-                    action('pick','held');
-                    result.lastOffer=!!get('.recent-title') && get('.picker-row').dataset.value===heldId;
-                    click('#modal [data-do=close]');
-                    receiveHeld(picked); receiveHeld(picked);
-                    result.heldOnce=state.held.length===1 && !!get('.held-icon') && lastOffer.length===0;
-                    action('page','pairs');
-                    result.heldPair=!!get('.collection .tagged') && !!get('.pairs .pair');
-                    action('page','rank');
-                    action('unhold',heldId); receiveHeld(picked);
-                    result.removalWins=state.held.length===0;
-                    const valid={hero:state.hero,id:heldId,revision:sessionRevision};
-                    receiveHeld(valid);
+                    click('#ranking-rows [data-do=candidate]');
+                    result.compare=state.candidates.length===1 && !!get('.candidate');
+                    click('[data-do=clear]');
+                    result.clearCompare=state.candidates.length===0 && !get('.candidate');
+                    click('#ranking-rows [data-do=candidate]');
                     receiveOverlay({inSession:false,reset:true});
-                    receiveHeld(valid);
-                    result.endClears=state.held.length===0 && lastOffer.length===0 && !get('.held-icon');
+                    result.endClears=state.candidates.length===0;
                     const revision=gameRevision;
-                    const recovered=hero().pairs[0].slice(0,2).map(String);
-                    receiveHeld({hero:state.hero,ids:[recovered[1]],revision:sessionRevision});
-                    receiveHeld({hero:state.hero,ids:[...recovered,recovered[0]],revision:sessionRevision});
-                    result.lateFirst=state.held.join(',')===recovered.join(',');
                     click('[data-do=reset]');
-                    receiveHeld({hero:state.hero,ids:[...recovered,recovered[0]],revision:sessionRevision});
-                    result.batch=state.held.length===2 && recovered.every(id=>state.held.includes(id));
-                    click('[data-do=reset]');
-                    result.resetHistory=gameRevision>revision && state.held.length===0;
+                    result.reset=gameRevision>revision;
                     click('#overlay-launch');
                     const live=get('[data-overlay=enabled]');
                     result.defaultOn=live.checked;

@@ -374,8 +374,6 @@ namespace Tide
                 Draw(g,image.Size,i,i==1);
                 image.Save(Path.Combine(directory,new[]{"bench","panel","cards"}[i]+".png"),ImageFormat.Png);
             }
-            // Export a populated panel only for the isolated, offline smoke profile.
-            string[] original=opt.held;
             bool selected=lobbyConfirmed;
             try {
                 foreach(bool known in new[]{false,true})using(var image=new Bitmap(1280,774))using(var g=Graphics.FromImage(image)){
@@ -383,12 +381,7 @@ namespace Tide
                     Draw(g,image.Size,0,true);
                     image.Save(Path.Combine(directory,known?"lobby-selected.png":"lobby-waiting.png"),ImageFormat.Png);
                 }
-                opt.held=new[]{OverlayData.Destiny}.Concat(art.Data.Popular(hero,0)).Distinct().Take(4).ToArray();
-                using(var image=new Bitmap(1280,774))using(var g=Graphics.FromImage(image)){
-                    Draw(g,image.Size,1,true);
-                    image.Save(Path.Combine(directory,"panel-held.png"),ImageFormat.Png);
-                }
-            } finally {opt.held=original;lobbyConfirmed=selected;}
+            } finally {lobbyConfirmed=selected;}
         }
     }
 }

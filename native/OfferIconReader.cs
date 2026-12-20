@@ -109,8 +109,10 @@ namespace Tide
             return 1-distance*.5f;
         }
 
-        private bool Accept(Bitmap strip,Size size,int center,string title,bool approximate,string rival,bool template)
+        private bool Accept(Bitmap strip,Size size,int center,string title,bool approximate,string rival,bool template,
+                            out bool sharedConflict)
         {
+            sharedConflict=false;
             int h=size.Height, half=(int)Math.Ceiling(h*.074);
             if(center<half || center+half>strip.Width)return !approximate;
             var area=new RegionSum(strip,new Rectangle(center-half,0,2*half,strip.Height),false);
@@ -153,11 +155,18 @@ namespace Tide
             // artwork. Allow only a near-tie from icon resampling.
             if(template)return expected>=.90f && expected>=best-.01f;
             if(approximate)return id==title && best>=.90f && best-second>=.03f;
-            return id==title || best<.92f || best-second<.025f || best-expected<.10f;
+            if(id==title || best<.92f || best-second<.025f || best-expected<.10f)return true;
+            // Several cards use the same central symbol with different rims.
+            // A rim can win even when the atlas uses older art for this card.
+            // Only a fresh, independent title reading can resolve that conflict.
+            int strong=0;
+            foreach(float peak in peaks)if(peak>=.88f)strong++;
+            sharedConflict=strong>=3;
+            return false;
         }
 
         internal string[] Verify(Bitmap strip,Size size,string[] titles,int approximate,Dictionary<string,string> rivals=null,
-                                 int templates=0)
+                                 int templates=0,Func<int,bool> confirmTitle=null)
         {
             var slots=(string[])titles.Clone();
             int left=CardReader.IconBand(size).Left;
@@ -166,7 +175,10 @@ namespace Tide
                 if(String.IsNullOrEmpty(slots[i]))continue;
                 string rival=null;
                 if(rivals!=null)rivals.TryGetValue(slots[i],out rival);
-                if(!Accept(strip,size,anchors[i].X-left,slots[i],(approximate&(1<<i))!=0,rival,(templates&(1<<i))!=0))slots[i]="";
+                bool sharedConflict;
+                if(!Accept(strip,size,anchors[i].X-left,slots[i],(approximate&(1<<i))!=0,rival,
+                           (templates&(1<<i))!=0,out sharedConflict) &&
+                   !(sharedConflict && confirmTitle!=null && confirmTitle(i)))slots[i]="";
             }
             return slots;
         }

@@ -16,7 +16,6 @@ namespace Tide
     {
         public string hero { get; set; }
         public int stage { get; set; }
-        public string[] held { get; set; }
         public string[] candidates { get; set; }
         public bool enabled { get; set; }
         public bool bench { get; set; }
@@ -250,10 +249,7 @@ namespace Tide
         private int DestinyHeight(string hero) { return 35+27*Math.Max(1,Data.DestinyItems(hero).Length); }
         internal int PanelHeight(string hero,OverlayOptions opt,bool lobby)
         {
-            if(hero==null)return WaitingHeight;
-            if(lobby)return GameBaseHeight;
-            int count=opt.held==null?0:Math.Min(6,opt.held.Length);
-            return GameBaseHeight+26*((count+1)/2)+(count>0 && opt.held.Contains(OverlayData.Destiny)?DestinyHeight(hero)+5:0);
+            return hero==null ? WaitingHeight : GameBaseHeight;
         }
 
         internal OverlayArt(OverlayData data)
@@ -418,12 +414,7 @@ namespace Tide
         {
             bool fallback;
             object[] row=Data.Card(hero,id,opt.stage,out fallback);
-            var h=Data.Hero(hero);
-            string[] held=opt.held??new string[0];
-            var pair=h==null?null:OverlayData.Rows(h,"pairs").Where(r=>
-                (r[0].ToString()==id && held.Contains(r[1].ToString())) || (r[1].ToString()==id && held.Contains(r[0].ToString())))
-                .OrderByDescending(r=>OverlayData.Count(r[3])).FirstOrDefault();
-            int height=pair==null?51:73;
+            const int height=51;
             return Tile(190,height,scale,g=>{
                 if(!best || row==null)Box(g,1,1,188,height-2,8,Color.FromArgb(240,10,19,29),Color.FromArgb(123,181,183));
                 if(row==null) { Text(g,"暂无统计",4,0,182,height,15,Gray,true,1);return; }
@@ -435,7 +426,6 @@ namespace Tide
                     Text(g,n,98,4,85,24,12,White,false,1);
                 }
                 Text(g,stage+"  ·  "+Data.Aug(id),6,best?28:26,178,21,12,best?White:Gray,false,1);
-                if(pair!=null) Text(g,"搭配 "+OverlayData.Pct(pair[2])+"  ·  "+OverlayData.Short(pair[3])+" 场",6,47,178,22,12,Gold,true,1);
             });
         }
         internal Bitmap PentakillBadge(string hero,string id,float scale,bool best=false)
@@ -579,25 +569,8 @@ namespace Tide
                     Text(g,"本局英雄",14,GameToolsY,78,27,13,White,true);
                     Text(g,heroFeedback??(opt.manual?"已手动锁定":"换英雄后可重新识别"),94,GameToolsY,157,27,12,Gray);
                 } else {
-                    var held=(opt.held??new string[0]).Take(6).ToArray();
-                    Text(g,"本局已拿符文",14,GameToolsY,88,27,13,White,true);
-                    Text(g,held.Length+" / 6",103,GameToolsY,48,27,12,Mint,true);
-                    if(!opt.cards)Text(g,"选牌标注已关",154,GameToolsY,94,27,11,Dim,false,1);
-                    if(Data.SupplementDay==null) {
-                        string note=!Data.IconsCurrent || !opt.cards || !opt.enabled?"可手动补记":
-                            held.Length==6?"已记满":"悬停图标可补记";
-                        Text(g,note,250,height-35,96,26,11,Gray,false,2);
-                    }
-                    for(int i=0;i<held.Length;i++){
-                        int tx=15+(i%2)*170,ty=GameToolsY+29+(i/2)*26;
-                        Icon(g,"augments",held[i],tx,ty,21);
-                        Text(g,Data.Aug(held[i]),tx+26,ty,141,21,12,White);
-                    }
-                    if(held.Contains(OverlayData.Destiny)){
-                        int destinyTop=height-40-DestinyHeight(hero);
-                        Line(g,destinyTop-3);
-                        DrawDestiny(g,hero,destinyTop,Width);
-                    }
+                    Text(g,heroFeedback??(opt.cards?"选牌胜率":"选牌标注已关"),
+                         14,GameToolsY,opt.cards?134:234,27,13,opt.cards?White:Dim,true);
                 }
                 Line(g,height-40);
                 Text(g,Data.Patch+"  ·  "+Data.Day+"  ·  "+OverlayData.Short(Data.Games)+" 局",14,height-35,235,26,11,Gray);

@@ -71,6 +71,59 @@ class LobbyBench
         }
     }
 
+    // The rightmost occupied slot can contain a close-up, shifted away
+    // from the centre of the source portrait. Keep all prior slots intact.
+    static void LastPortrait(LobbyReader reader, string root)
+    {
+        var index = new JavaScriptSerializer().Deserialize<Dictionary<string,int>>(
+            File.ReadAllText(Path.Combine(root,"assets","overlay.json")));
+        using(var atlas=new Bitmap(Path.Combine(root,"assets","overlay.png")))
+        foreach(int h in new[]{720,1080,1440})
+        {
+            var size=new Size(h*16/9,h);
+            var area=LobbyReader.Areas(size)[0];
+            var ids=new string[10];
+            using(var top=new Bitmap(area.Width,area.Height))
+            using(var g=Graphics.FromImage(top))
+            {
+                g.Clear(Color.FromArgb(22,21,30));
+                g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+                string[] others={"61","35","56","15","7","893","38","33","80"};
+                Action<int,string,double,int,int> draw=(slot,id,scale,dx,dy)=>{
+                    ids[slot]=id;
+                    var face=Slot(size,slot);
+                    face.Offset(-area.Left,-area.Top);
+                    g.SetClip(face);
+                    g.FillRectangle(Brushes.Black,face);
+                    if(id!=null){
+                        int k=index["heroes/"+id], w=(int)Math.Round(face.Width*scale);
+                        int x=face.X+(face.Width-w)/2+(int)Math.Round(dx*face.Width/48.0);
+                        int y=face.Y+(face.Height-w)/2+(int)Math.Round(dy*face.Height/48.0);
+                        g.DrawImage(atlas,new Rectangle(x,y,w,w),k%24*52+1,k/24*52+1,50,50,GraphicsUnit.Pixel);
+                    }
+                    g.ResetClip();
+                };
+                draw(0,others[0],1.1,1,1);
+                for(int i=1;i<10;i++)
+                {
+                    draw(i,"526",1.5,-8,-4);
+                    Check(reader,top,size,h+"p Rell last occupied "+(i+1),ids);
+                    if(i<9)draw(i,others[i],1.1,1,1);
+                }
+                draw(9,"526",1.65,-9,-4);
+                Check(reader,top,size,h+"p Rell close-up in slot 10",ids);
+                Check(reader,top,size,h+"p stable full bench",ids);
+                draw(9,"526",1.35,6,4);
+                Check(reader,top,size,h+"p Rell opposite offset",ids);
+                draw(9,"523",1.1,1,1);
+                Check(reader,top,size,h+"p slot 10 changed",ids);
+                draw(9,null,1,0,0);
+                Check(reader,top,size,h+"p slot 10 cleared",ids);
+            }
+        }
+    }
+
     static void Synthetic(LobbyReader reader, string root)
     {
         var index = new JavaScriptSerializer().Deserialize<Dictionary<string,int>>(
@@ -167,6 +220,7 @@ class LobbyBench
                 using (var top = saved.Clone(LobbyReader.Areas(saved.Size)[0],PixelFormat.Format32bppArgb))
                     Check(reader,top,saved.Size,"Aphelios in slot 4",new[]{"876","120","72","523","126","7",null,null,null,null});
             Synthetic(reader,args[0]);
+            LastPortrait(reader,args[0]);
             HudPortraits(reader,args[0]);
             return 0;
         }

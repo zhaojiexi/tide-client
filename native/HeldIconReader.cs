@@ -465,8 +465,66 @@ namespace Tide
             return hit;
         }
 
+        // A recent card press supplies the identity. Look for exactly one
+        // empty-to-occupied cell, independent of the artwork in the atlas.
+        // A tint change, a moved old icon, text in the stats panel or a solid
+        // flash must not count as an addition. Only the 8x8 mask survives this scan.
+        private const int ConflictingCells=-2;
+        private static int AddedCell(byte[] before,byte[] after,Size game,int scale,int width,int height,
+                                     int stable,out ulong ink)
+        {
+            ink=0;
+            Point first=FirstSlot(game,scale);
+            double unit=game.Height/(1080.0*scale);
+            int side=(int)Math.Round(41*unit),border=Math.Max(1,side/20),added=-1;
+            for(int slot=0;slot<6;slot++){
+                if((stable&(1<<slot))!=0)continue;
+                int left=first.X+(int)Math.Round(46*(slot%3)*unit)-side/2;
+                int top=first.Y+(int)Math.Round(46*(slot/3)*unit)-side/2;
+                if(left<0 || top<0 || left+side>width || top+side>height)return -1;
+                int total=0,bright=0,fresh=0,old=0,lost=0,edges=0;
+                int minX=side,minY=side,maxX=-1,maxY=-1;
+                ulong shape=0;
+                for(int y=border;y<side-border;y++){
+                    int end=side-border;
+                    if(slot==2)end=Math.Min(end,side+side/20-y/4-border);
+                    for(int x=border;x<end;x++){
+                        int p=(top+y)*width+left+x;
+                        int a=before[p],b=after[p];
+                        total++;
+                        if(a>=82){old++;if(a-b>=38)lost++;}
+                        if(b>=95)bright++;
+                        if(b>=95 && b-a>=44){
+                            fresh++;
+                            minX=Math.Min(minX,x);maxX=Math.Max(maxX,x);
+                            minY=Math.Min(minY,y);maxY=Math.Max(maxY,y);
+                            shape|=1UL<<((y*8/side)*8+x*8/side);
+                        }
+                        if(x>border && (b>=95)!=(after[p-1]>=95))edges++;
+                        if(y>border && (b>=95)!=(after[p-width]>=95))edges++;
+                    }
+                }
+                if(lost*40>total)return ConflictingCells;
+                if(fresh*32<total)continue;
+                if(added>=0)return ConflictingCells;
+                if(old*32>total || bright*5>total*3 ||
+                   fresh*10>=(maxX-minX+1)*(maxY-minY+1)*9 ||
+                   fresh*4<bright*3 || edges<side*2 || shape==0)return -1;
+                added=slot;ink=shape;
+            }
+            return added;
+        }
+
         internal string MatchNew(Bitmap crop, Size gameSize, string[] candidates, string[] held, byte[] before, string pressed=null)
         {
+            int slot;ulong ink;
+            return MatchOffer(crop,gameSize,candidates,held,before,pressed,out slot,out ink);
+        }
+
+        internal string MatchOffer(Bitmap crop,Size gameSize,string[] candidates,string[] held,byte[] before,
+                                   string pressed,out int addedSlot,out ulong addedInk)
+        {
+            addedSlot=-1;addedInk=0;
             if (crop == null || before == null || gameSize.Height < 600 || gameSize.Height > 8640 ||
                 crop.Size != Area(gameSize).Size || candidates == null || candidates.Length < 3 || candidates.Length > 4) return null;
             int scale = (gameSize.Height + 1599) / 1600;
@@ -502,6 +560,19 @@ namespace Tide
                     if(winner!=null)runnerUp=winner.Score;
                     winner=hit;found=item.Key;
                 }else runnerUp=Math.Max(runnerUp,hit.Score);
+            }
+            // A clear match for a different candidate vetoes the shortcut.
+            // Low-confidence, shared and unrecognizable artwork may still
+            // confirm a click when the same new HUD cell appears twice.
+            if(pressed!=null && choices.ContainsKey(pressed) && (held==null || Array.IndexOf(held,pressed)<0) &&
+               (winner==null || found==pressed || (indicated!=null && winner.Score-indicated.Score<=.01))){
+                ulong ink;
+                int slot=AddedCell(before,after,gameSize,scale,width,height,stable,out ink);
+                if(slot==ConflictingCells)return null;
+                if(slot>=0){
+                    addedSlot=slot;addedInk=ink;
+                    return pressed;
+                }
             }
             bool anchored=winner!=null && winner.Score>=.97;
             // An inset or antialiased glyph can score below the normal

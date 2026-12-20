@@ -31,6 +31,8 @@ namespace Tide
             return key<0 ? "技能强化" : "QWER"[key]+" "+PentakillNames[key];
         }
         private readonly Dictionary<string, string> titles = new Dictionary<string, string>();
+        private readonly Dictionary<string,string> dashReadings = new Dictionary<string,string>();
+        private readonly Dictionary<string,HashSet<string>> longerHeadings = new Dictionary<string,HashSet<string>>();
         private readonly Dictionary<string,string> markedTitles=new Dictionary<string,string>();
         private readonly Dictionary<string,string> punctuationRivals=new Dictionary<string,string>();
         private readonly OcrEngine engine;
@@ -42,6 +44,8 @@ namespace Tide
         private string[] previous;
         // Approximate text and second-pass text both require a unique icon.
         private int tentativeSlots,templateSlots;
+        private int exactBatchSlots;
+        private byte[] pendingSheet;
         private OfferIconReader icons;
         private string[] checkedTitles, checkedSlots;
         private int checkedTentative,checkedTemplates;
@@ -57,10 +61,23 @@ namespace Tide
                 if (IsPentakillId(pair.Key)) continue;
                 string key = Clean(pair.Value);
                 if (key.Length != 0) titles[key] = titles.ContainsKey(key) ? "" : pair.Key;
+                // Windows sometimes reads a printed dash as the character 一.
+                // Only accept it at a separator present in a catalog heading.
+                if(key.Length!=0 && pair.Value.IndexOfAny(Dashes)>=0){
+                    string variant=Clean(new string(pair.Value.Select(c=>Array.IndexOf(Dashes,c)>=0?'一':c).ToArray()));
+                    string other;
+                    dashReadings[variant]=dashReadings.TryGetValue(variant,out other) && other!=key ? "" : key;
+                }
             }
             foreach(var title in titles){
+                if(title.Value=="")continue;
+                // OCR can drop a prefix and still return a real, shorter name
+                // (e.g. 灵魂虹吸 -> 虹吸). Punctuation pairs have their own check.
+                var longer=titles.Where(t=>t.Value!="" && t.Key.Length>title.Key.Length+1 &&
+                    t.Key.Contains(title.Key)).Select(t=>t.Value).ToArray();
+                if(longer.Length>0)longerHeadings[title.Value]=new HashSet<string>(longer);
                 string marked;
-                if(title.Value=="" || !titles.TryGetValue(title.Key+"!",out marked) || marked=="")continue;
+                if(!titles.TryGetValue(title.Key+"!",out marked) || marked=="")continue;
                 markedTitles[title.Value]=marked;
                 punctuationRivals[title.Value]=marked;
                 punctuationRivals[marked]=title.Value;
@@ -285,6 +302,7 @@ namespace Tide
         // Called on the same worker as Read. Never invalidate an in-flight OCR job.
         internal void ForgetOffer()
         {
+            pendingSheet=null;
             previous=checkedTitles=checkedSlots=null;
             fingerprints=null; NeedsIconCheck=false; retried=false;
         }
@@ -323,7 +341,21 @@ namespace Tide
             if(!NeedsIconCheck || previous==null || ids==null || ids.Length!=previous.Length ||
                strip==null || strip.Size!=IconBand(client).Size)return ids;
             if(icons==null)icons=new OfferIconReader(siteDirectory);
-            checkedSlots=icons.Verify(strip,client,previous,tentativeSlots,punctuationRivals,templateSlots);
+            var sheet=pendingSheet;
+            pendingSheet=null;
+            var elapsed=Stopwatch.StartNew();
+            checkedSlots=icons.Verify(strip,client,previous,tentativeSlots,punctuationRivals,templateSlots,slot=>{
+                // Never rescue a retained badge, a correction or a punctuation
+                // rival this way. Read the same frame, not a later reroll.
+                if(sheet==null || (exactBatchSlots&(1<<slot))==0 || punctuationRivals.ContainsKey(previous[slot]))return false;
+                var tile=ZoomTitle(sheet,slot,1.5);
+                int remaining=300-(int)elapsed.ElapsedMilliseconds;
+                if(tile==null || remaining<=0)return false;
+                try{
+                    string key=ReadKey(readText(tile,1,remaining)[0]),id;
+                    return key.Length>=3 && titles.TryGetValue(key,out id) && id==previous[slot];
+                }catch(Exception){return false;}
+            });
             checkedTemplates=templateSlots;
             checkedSize=client; checkedTitles=(string[])previous.Clone(); checkedTentative=tentativeSlots;
             NeedsIconCheck=false;
@@ -333,6 +365,7 @@ namespace Tide
         internal string[] Read(Bitmap band, Size client, bool iconsCurrent=true, string[] confirmed=null,
                                bool rescan=false, bool alternateLayout=false, Action beforeOcr=null)
         {
+            pendingSheet=null;
             NeedsIconCheck=false;
             if (readText == null) return None;
             if (canCheckIcons != iconsCurrent) { ForgetOffer(); canCheckIcons=iconsCurrent; }
@@ -407,7 +440,7 @@ namespace Tide
             previous = null;
             try
             {
-                tentativeSlots=templateSlots=0;
+                exactBatchSlots=tentativeSlots=templateSlots=0;
                 retried=isolated;
                 string[] found = sheet==null ? kept : isolated ? ReadSeparately(sheet,count,alternateZoom?1.25:1.5,kept) :
                     Recognize(sheet, count, kept, client.Height);
@@ -420,7 +453,7 @@ namespace Tide
                         (tentativeSlots!=0 || found.Any(String.IsNullOrEmpty)))
                     RecoverTitles(band,client,found);
                 if(detected && canCheckIcons && templates!=null && !IsPentakill(found) &&
-                   (found.Length==0 || tentativeSlots!=0 || found.Any(String.IsNullOrEmpty))){
+                   (found.Length==0 || tentativeSlots!=0 || found.Any(id=>String.IsNullOrEmpty(id) || longerHeadings.ContainsKey(id)))){
                     if(found.Length==0)found=new string[count];
                     MatchTitles(band,client,found);
                 }
@@ -440,7 +473,9 @@ namespace Tide
                 fingerprints = marks;
                 lastSize = client;
                 lastDetected = detected;
-                return ReuseIcons(client);
+                var result=ReuseIcons(client);
+                if(NeedsIconCheck && exactBatchSlots!=0)pendingSheet=sheet;
+                return result;
             }
             catch (Exception)
             {
@@ -451,8 +486,8 @@ namespace Tide
         }
 
         // A short, lost or garbled line may still have a distinctive full
-        // shape. Use only ordinary names, keep exact OCR and require the icon
-        // on the same card before showing any result from this fallback.
+        // shape. Require the icon on the same card before showing a match.
+        // Only expand an exact name when the whole longer heading is visible.
         private void MatchTitles(Bitmap band,Size client,string[] ids)
         {
             int h=client.Height,left=Band(client).Left;
@@ -461,11 +496,14 @@ namespace Tide
             var seen=new HashSet<string>(ids);
             for(int i=0;i<ids.Length;i++){
                 int bit=1<<i;
-                if(!String.IsNullOrEmpty(ids[i]) && (tentativeSlots&bit)==0)continue;
+                HashSet<string> longer=null;
+                if(!String.IsNullOrEmpty(ids[i]) && (tentativeSlots&bit)==0 &&
+                   !longerHeadings.TryGetValue(ids[i],out longer))continue;
                 var region=new Rectangle(centers[i].X-left-rx,band.Height/2-ry,2*rx,2*ry);
-                string id=templates.Match(band,region,(float)(h*21/1080.0),(float)(h*26/1080.0));
-                if(id==null || (id!=ids[i] && !seen.Add(id)))continue;
+                string id=templates.Match(band,region,(float)(h*20/1080.0),(float)(h*21/1080.0),(float)(h*26/1080.0));
+                if(id==null || (longer!=null && !longer.Contains(id)) || (id!=ids[i] && !seen.Add(id)))continue;
                 ids[i]=id;
+                exactBatchSlots&=~bit;
                 tentativeSlots|=bit;
                 templateSlots|=bit;
             }
@@ -712,7 +750,7 @@ namespace Tide
                     // both spellings exist, require the matching distinct icon.
                     if(ids[i].Length>0){
                         if(titles.ContainsKey(key+"!"))tentativeSlots |= 1<<i;
-                        else ++exact;
+                        else { ++exact; exactBatchSlots|=1<<i; }
                     }
                 }
                 else {
@@ -804,16 +842,28 @@ namespace Tide
             var text = new StringBuilder();
             foreach (char c in raw.Normalize(NormalizationForm.FormKC))
                 if (Char.IsLetterOrDigit(c) || c == '!') text.Append(Char.ToUpperInvariant(c));
-            return text.ToString().Replace('贈','赠');
+            // The same heading can alternate between simplified and
+            // traditional glyphs while the K/DA card background animates.
+            return text.ToString().Replace('贈','赠').Replace('暈','晕').Replace('轉','转');
         }
 
-        // A card border sometimes reads as one leading "1". Preserve real
-        // numbered titles, short names and all internal/trailing digits.
+        private static readonly char[] Dashes={'-','－','‐','‑','–','—','−'};
+
+        private string CatalogKey(string key)
+        {
+            string original;
+            if(!titles.ContainsKey(key) && dashReadings.TryGetValue(key,out original) && original!="")
+                return original;
+            return key;
+        }
+
+        // A glowing border can read as a leading "1" or "丨" (U+4E28).
+        // Remove only one stroke and only for a unique full catalog match.
         private string ReadKey(string raw)
         {
-            string key=Clean(raw);
-            if(!key.StartsWith("1",StringComparison.Ordinal) || titles.ContainsKey(key))return key;
-            string rest=key.Substring(1);
+            string key=CatalogKey(Clean(raw));
+            if(key.Length==0 || (key[0]!='1' && key[0]!='丨') || titles.ContainsKey(key))return key;
+            string rest=CatalogKey(key.Substring(1));
             if(rest!="捐赠" && (rest.Length<4 || rest.Any(c=>c<'\u4e00' || c>'\u9fff')))return key;
             string id;
             return titles.TryGetValue(rest,out id) && id!="" ? rest : key;

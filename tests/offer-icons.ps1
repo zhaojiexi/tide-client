@@ -1,5 +1,5 @@
-# Optional local screenshot of the three-card donation offer, never copied.
-param([string]$DonationScreenshot)
+# Optional local screenshots of the three-card offers, never copied.
+param([string]$DonationScreenshot,[string]$BrassScreenshot,[string]$PuristScreenshot,[string]$PrismaticScreenshot)
 $ErrorActionPreference='Stop'
 $root=Split-Path -LiteralPath $PSScriptRoot
 $out=(New-Item -ItemType Directory -Force -Path (Join-Path $root 'bin\tests')).FullName
@@ -14,9 +14,10 @@ foreach($name in @('Foundation','Globalization','Graphics','Media','Storage')){
 foreach($name in @('CardReader','OfferIconReader','TitleTemplates')){ $options+=Join-Path $root "native\$name.cs" }
 & $compiler @options (Join-Path $PSScriptRoot 'offer-icons.cs')
 if($LASTEXITCODE){exit $LASTEXITCODE}
-if ($DonationScreenshot) {
-    & $exe $root (Resolve-Path -LiteralPath $DonationScreenshot).Path
-} else {
-    & $exe $root
+$files=@()
+foreach ($file in @($DonationScreenshot,$BrassScreenshot,$PuristScreenshot,$PrismaticScreenshot)) {
+    if ($file) { $files+=(Resolve-Path -LiteralPath $file).Path }
+    else { $files+='-' }
 }
+& $exe $root @files
 exit $LASTEXITCODE
