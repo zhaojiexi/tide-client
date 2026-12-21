@@ -66,6 +66,31 @@ class PublishTests(unittest.TestCase):
         self.doc, self.raw, self.body = fixture(self.upstream, 3)
         self.key = f"data/{self.doc['sha256']}.json"
 
+    def test_data_only_never_fetches_or_changes_a_release(self):
+        (pub.ROOT / "cos-domain.txt").write_text("example-123.cos.ap-shanghai.myqcloud.com")
+        store = FakeStore({pub.RELEASE: b"original", "Tide.zip": b"unchanged"})
+        args = ["cos_publish.py", "--data", str(self.upstream), "--publish", "--data-only"]
+        with patch.object(sys, "argv", args), patch.object(pub, "Cos", return_value=store), \
+                patch.dict(sys.modules, {"cos_release": None}):
+            pub.main()
+            pub.main()  # Retrying a successful collection is a no-op.
+        self.assertEqual([key for key, _, _ in store.writes], [self.key, pub.DATA])
+        self.assertEqual(store.objects[pub.RELEASE], b"original")
+        self.assertEqual(store.objects["Tide.zip"], b"unchanged")
+
+    def test_precommit_batch_guard(self):
+        (pub.ROOT / "cos-domain.txt").write_text("unused")
+        args = ["cos_publish.py", "--data", str(self.upstream), "--baseline", str(self.bundled)]
+        with patch.object(sys, "argv", args):
+            pub.main()
+            fixture(self.bundled, 3)
+            pub.main()
+            fixture(self.bundled, 4)
+            with self.assertRaisesRegex(ValueError, "decrease"):
+                pub.main()
+        with self.assertRaisesRegex(ValueError, "Conflicting snapshot"):
+            pub.check_batch(self.doc, self.doc | {"sha256": "0" * 64})
+
     def test_repository_snapshot_and_corruption(self):
         doc, raw, body = pub.snapshot(ROOT / "data")
         self.assertEqual(json.loads(raw), doc)

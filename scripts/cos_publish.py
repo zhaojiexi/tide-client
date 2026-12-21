@@ -178,6 +178,13 @@ def snapshot(directory):
     return doc, raw, body
 
 
+def check_batch(doc, prior):
+    if rank(prior) > rank(doc):
+        raise ValueError("Refusing to decrease the published data batch")
+    if rank(prior) == rank(doc) and prior["sha256"] != doc["sha256"]:
+        raise ValueError("Conflicting snapshot; increase the collector revision first")
+
+
 def publish_data(store, directory, repair=False):
     upstream = snapshot(directory)
     bundled = snapshot(ROOT / "data")
@@ -187,14 +194,10 @@ def publish_data(store, directory, repair=False):
     old = store.current(DATA)
     if old is not None:
         prior = json.loads(old)
-        if rank(prior) > rank(doc):
-            raise ValueError("Refusing to decrease the published data batch")
-        if rank(prior) == rank(doc):
-            if prior["sha256"] != doc["sha256"]:
-                raise ValueError("Conflicting snapshot; increase the collector revision first")
-            if not repair:
-                print("Statistics already current", doc["date"])
-                return
+        check_batch(doc, prior)
+        if rank(prior) == rank(doc) and not repair:
+            print("Statistics already current", doc["date"])
+            return
     store.put("data/" + doc["sha256"] + ".json", gzip.compress(body, compresslevel=6, mtime=0), compressed=True)
     store.put(DATA, raw)
 
@@ -228,7 +231,9 @@ def publish_release(store, release, repair=False):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, help="Directory from the tide-data checkout")
+    parser.add_argument("--baseline", type=Path, help="Reject a stale or conflicting candidate before committing it")
     parser.add_argument("--publish", action="store_true", help="Perform real writes to the configured bucket")
+    parser.add_argument("--data-only", action="store_true", help="Sync statistics without checking or publishing a client release")
     parser.add_argument("--repair", action="store_true", help="Re-send the current version even when manifests match")
     parser.add_argument("--policies", type=Path, help="Export the two scoped console policies without connecting")
     args = parser.parse_args()
@@ -242,16 +247,20 @@ def main():
         return
     if not args.data:
         parser.error("--data is required")
+    if args.baseline:
+        check_batch(snapshot(args.data)[0], snapshot(args.baseline)[0])
     if not args.publish:
         print("Validated snapshots:", snapshot(args.data)[0]["date"], snapshot(ROOT / "data")[0]["date"])
         return
     if host == "disabled":
         raise RuntimeError("Configure cos-domain.txt before publishing")
-    from cos_release import fetch_release
     store = Cos(host)
     failed = False
-    for name, task in (("client", lambda: publish_release(store, fetch_release(ROOT), args.repair)),
-                       ("statistics", lambda: publish_data(store, args.data, args.repair))):
+    tasks = [("statistics", lambda: publish_data(store, args.data, args.repair))]
+    if not args.data_only:
+        from cos_release import fetch_release
+        tasks.insert(0, ("client", lambda: publish_release(store, fetch_release(ROOT), args.repair)))
+    for name, task in tasks:
         try:
             task()
         except Exception as exc:

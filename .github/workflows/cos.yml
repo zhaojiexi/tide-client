@@ -2,6 +2,10 @@ name: Sync Tencent COS
 
 on:
   workflow_call:
+    inputs:
+      data_only:
+        type: boolean
+        default: false
     secrets:
       TIDE_COS_SECRET_ID:
         required: true
@@ -13,6 +17,10 @@ on:
     - cron: '47 * * * *'
   workflow_dispatch:
     inputs:
+      data_only:
+        description: 仅同步统计数据，跳过客户端发布文件
+        type: boolean
+        default: false
       repair:
         description: Re-upload missing files even when the manifest matches
         type: boolean
@@ -38,9 +46,14 @@ jobs:
         id: config
         env:
           ENABLED: ${{ secrets.TIDE_COS_SECRET_ID != '' && secrets.TIDE_COS_SECRET_KEY != '' }}
+          DATA_ONLY: ${{ inputs.data_only }}
         run: |
           echo "enabled=$ENABLED" >> "$GITHUB_OUTPUT"
           if [[ "$ENABLED" != "true" ]]; then
+            if [[ "$DATA_ONLY" == "true" ]]; then
+              echo "::error::Missing COS credentials for statistics sync."
+              exit 1
+            fi
             echo "::notice::COS credentials are not configured. No files uploaded."
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,7 +85,9 @@ jobs:
           TIDE_COS_SECRET_ID: ${{ secrets.TIDE_COS_SECRET_ID }}
           TIDE_COS_SECRET_KEY: ${{ secrets.TIDE_COS_SECRET_KEY }}
           REPAIR: ${{ inputs.repair }}
+          DATA_ONLY: ${{ inputs.data_only }}
         run: |
           flags=()
+          if [[ "$DATA_ONLY" == "true" ]]; then flags+=(--data-only); fi
           if [[ "$REPAIR" == "true" ]]; then flags+=(--repair); fi
           python scripts/cos_publish.py --publish --data upstream/data "${flags[@]}"
