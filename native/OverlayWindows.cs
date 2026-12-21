@@ -82,6 +82,18 @@ namespace Tide
 
     internal static class LabelLayout
     {
+        internal const int RevealMs=1500, GameLeaveMs=2000;
+        internal static Rectangle DockBounds(Size size,float scale,bool left)
+        {
+            int side=(int)Math.Ceiling(50*scale);
+            return new Rectangle(Corner(size,scale,left),new Size(side,side));
+        }
+        internal static bool NearDock(Rectangle dock,float scale,Point mouse)
+        {
+            int margin=(int)Math.Ceiling(24*scale);
+            return Rectangle.Inflate(dock,margin,margin).Contains(mouse);
+        }
+        internal static int DetailOffset(float scale) { return (int)Math.Ceiling(54*scale); }
         internal static float Scale(Size size) {
             return Math.Min((size.Height*.91f)/OverlayArt.Height,Math.Max(.94f,Math.Min(1.8f,size.Height/940f)));
         }
@@ -157,16 +169,24 @@ namespace Tide
         private readonly string hero;
         private readonly Bitmap scene;
         private int page;
-        private bool open,lobbyConfirmed;
+        private bool lobbyConfirmed,dockVisible;
+        private readonly DockState dock=new DockState();
+        private readonly OverlayOptions demoDock;
+        private readonly System.Diagnostics.Stopwatch clock=System.Diagnostics.Stopwatch.StartNew();
+        private Point pointer;
+        private long hintUntil;
+        private bool open { get { return dock.Expanded; } }
         private readonly string[] modes={"选人界面","局内小窗","三选一"};
         private readonly string[] team={"86","41","111","54","166"};
         private readonly string[] bench, cards;
-        private readonly Timer leave = new Timer { Interval=950 };
+        private readonly Timer interaction = new Timer { Interval=100 };
         private readonly Timer feedback = new Timer { Interval=1800 };
         private static readonly Color White=OverlayArt.White,Gray=OverlayArt.Gray,Mint=OverlayArt.Mint,Gold=OverlayArt.Gold;
         internal OverlayPreview(OverlayData data,OverlayOptions config,string mode)
         {
             art=new OverlayArt(data); opt=config;
+            // A preview can be opened even when the live panel is switched off.
+            demoDock=new OverlayOptions {panel=true,pinDock=config.pinDock};
             hero=data.Hero(config.hero)!=null?config.hero:"157";
             bench=new[]{"157","222","4","99","64","114","22","103","81","67","18"}
                 .Where(id=>id!=hero && data.Hero(id)!=null).Take(10).ToArray();
@@ -184,15 +204,15 @@ namespace Tide
             var a=Screen.PrimaryScreen.WorkingArea;
             ClientSize=new Size(Math.Min(a.Width-40,1280),Math.Min(a.Height-80,760));
             BackColor=Color.FromArgb(10,17,29);
-            page=mode=="lobby"?0:mode=="panel"?1:2;open=page==1;lobbyConfirmed=opt.manual;
-            leave.Tick+=delegate {leave.Stop();open=false;Invalidate();};
+            interaction.Tick+=delegate {UpdatePointer(pointer);};
             feedback.Tick+=delegate {feedback.Stop();Invalidate();};
-            MouseLeave+=delegate {if(open && !leave.Enabled) leave.Start();};
+            MouseLeave+=delegate {UpdatePointer(Point.Empty);};
+            SelectPage(mode=="lobby"?0:mode=="panel"?1:2);
             ResizeRedraw=true;KeyPreview=true;
         }
         protected override void Dispose(bool disposing)
         {
-            if(disposing){leave.Dispose();feedback.Dispose();scene.Dispose();art.Dispose();}
+            if(disposing){interaction.Dispose();feedback.Dispose();scene.Dispose();art.Dispose();}
             base.Dispose(disposing);
         }
         protected override void OnKeyDown(KeyEventArgs e) { if(e.KeyCode==Keys.Escape)Close();else base.OnKeyDown(e); }
@@ -204,46 +224,81 @@ namespace Tide
             // Leave room for the bench when the preview is tall and narrow.
             return lobby?Math.Min(scale,size.Width*.45f/OverlayArt.Width):scale;
         }
+        private int DetailY(int mode,float scale)
+        {
+            return mode!=0 && opt.clickToExpand ? LabelLayout.DetailOffset(scale) : 0;
+        }
+        private void SelectPage(int next)
+        {
+            feedback.Stop();
+            page=next;
+            lobbyConfirmed=opt.manual;
+            dock.ResetInteraction();
+            // Demonstrate the position once, then simulate play after the first offer.
+            hintUntil=clock.ElapsedMilliseconds+LabelLayout.RevealMs;
+            UpdatePointer(Point.Empty);
+            Invalidate();
+        }
+        private void UpdatePointer(Point at)
+        {
+            pointer=at;
+            var size=new Size(ClientSize.Width,ClientSize.Height-54);
+            bool lobby=page==0;
+            float scale=PreviewScale(size,PreviewHeight,lobby);
+            var icon=LabelLayout.DockBounds(size,scale,opt.dockLeft);
+            var body=LabelLayout.PanelBounds(size,scale,Waiting,PreviewHeight,opt.dockLeft);
+            body.Offset(0,DetailY(page,scale));
+            var p=new Point(at.X,at.Y-54);
+            bool wasOpen=open, wasVisible=dockVisible;
+            long now=clock.ElapsedMilliseconds;
+            dock.Move(now,lobby,opt.clickToExpand,p,icon,body,scale);
+            dockVisible=dock.Visible(now,lobby,demoDock,page==2 || now<hintUntil);
+            interaction.Enabled=open || (page==1 && dockVisible && !opt.pinDock);
+            bool toggle=!lobby && opt.clickToExpand && icon.Contains(p);
+            Cursor=toggle || OverRescan(at) || OverMain(at)?Cursors.Hand:Cursors.Default;
+            if(wasOpen!=open || wasVisible!=dockVisible)Invalidate();
+        }
         private bool OverMain(Point at)
         {
             if(!open || page==0)return false;
             Size area=new Size(ClientSize.Width,ClientSize.Height-54);
-            return LabelLayout.MainAt(area,PreviewScale(area,PreviewHeight,false),false,opt.dockLeft).Contains(at.X,at.Y-54);
+            float scale=PreviewScale(area,PreviewHeight,false);
+            return LabelLayout.MainAt(area,scale,false,opt.dockLeft).Contains(at.X,at.Y-54-DetailY(page,scale));
         }
         private bool OverRescan(Point at)
         {
             if(!open || LabelLayout.ActionFor(page==0,Waiting,opt)==RescanAction.None)return false;
             Size area=new Size(ClientSize.Width,ClientSize.Height-54);
-            return LabelLayout.RescanAt(area,PreviewScale(area,PreviewHeight,page==0),Waiting,page==0,opt.dockLeft).Contains(at.X,at.Y-54);
+            float scale=PreviewScale(area,PreviewHeight,page==0);
+            return LabelLayout.RescanAt(area,scale,Waiting,page==0,opt.dockLeft).Contains(at.X,at.Y-54-DetailY(page,scale));
         }
         protected override void OnMouseDown(MouseEventArgs e)
         {
+            if(e.Button!=MouseButtons.Left){base.OnMouseDown(e);return;}
             if (e.Y<52 && e.X>=168 && e.X<468) {
-                leave.Stop();feedback.Stop();page=(e.X-168)/100;open=page==1;lobbyConfirmed=opt.manual;Invalidate();
-            } else if(e.Button==MouseButtons.Left && OverMain(e.Location)) {
+                SelectPage((e.X-168)/100);
+            } else if(OverMain(e.Location)) {
                 Close();
                 return;
-            } else if(e.Button==MouseButtons.Left && OverRescan(e.Location)) {
-                leave.Stop();Cursor=Cursors.Default;
+            } else if(OverRescan(e.Location)) {
                 if(page==0)lobbyConfirmed=true;
-                else {page=2;open=false;}
+                else SelectPage(2);
                 feedback.Stop();feedback.Start();Invalidate();
+            } else if(page!=0 && opt.clickToExpand && dockVisible) {
+                var area=new Size(ClientSize.Width,ClientSize.Height-54);
+                var icon=LabelLayout.DockBounds(area,PreviewScale(area,PreviewHeight,false),opt.dockLeft);
+                if(icon.Contains(e.X,e.Y-54)){
+                    dock.Toggle(clock.ElapsedMilliseconds);
+                    UpdatePointer(e.Location);
+                    Invalidate();
+                }
             }
             base.OnMouseDown(e);
         }
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            Cursor=OverRescan(e.Location) || OverMain(e.Location)?Cursors.Hand:Cursors.Default;
-            Size area=new Size(ClientSize.Width,ClientSize.Height-54);
-            float s=PreviewScale(area,PreviewHeight,page==0);
-            var point=LabelLayout.Corner(area,s,opt.dockLeft);
-            var hot=new Rectangle(point,new Size((int)Math.Ceiling(50*s),(int)Math.Ceiling(50*s)));
-            var body=LabelLayout.PanelBounds(area,s,Waiting,PreviewHeight,opt.dockLeft);
-            var p=new Point(e.X,e.Y-54);
-            if(hot.Contains(p) || (open && body.Contains(p))) {
-                leave.Stop();if(!open){open=true;Invalidate();}
-            } else if(open && !leave.Enabled) leave.Start();
+            UpdatePointer(e.Location);
         }
         protected override void OnPaint(PaintEventArgs e) { Draw(e.Graphics,ClientSize,page,open); }
         private static void Label(Graphics g,string t,float x,float y,float w,float h,float fs,Color c,bool bold=false,int align=0)
@@ -321,7 +376,7 @@ namespace Tide
                 }
                 Label(g,lobbyConfirmed?"已确认 · "+art.Data.Hero(hero)["name"]:"队伍和备战席胜率",left,h*.66f,room,44,25,White,true,1);
                 string hint=expanded?(lobbyConfirmed?"移开鼠标收起小窗":"点击「重新识别」模拟选中英雄"):
-                    "悬停"+corner+"的黄色小鹿"+(lobbyConfirmed?"查看出装和加点":"，点击「重新识别」模拟选中英雄");
+                    "悬停"+corner+"的奶糖鹿"+(lobbyConfirmed?"查看出装和加点":"，点击「重新识别」模拟选中英雄");
                 Label(g,hint,left,h*.66f+53,room,30,14,Gray,false,1);
             }
             if(mode==1){
@@ -330,8 +385,12 @@ namespace Tide
                 if(opt.dockLeft)g.TranslateTransform(w-tw,0);
                 art.Icon(g,"heroes",hero,tw/2-43,h*.29f,86,true);
                 Label(g,art.Data.Hero(hero)["name"].ToString(),0,h*.29f+96,tw,42,26,White,true,1);
-                Label(g,"将鼠标移到"+corner+"的黄色小鹿，展开局内小窗",0,h*.29f+155,tw,28,16,White,false,1);
-                Label(g,opt.cards?"点击「重新识别」预览选牌标注  ·  移开鼠标自动收起":"鼠标移开自动收起",0,h*.29f+191,tw,24,13,Gray,false,1);
+                string hint=expanded ? (opt.clickToExpand?"再次点击小鹿收起，或移开鼠标 2 秒":"移开鼠标 2 秒后收起小窗")
+                    : opt.clickToExpand?"移到"+corner+"，点击小鹿展开小窗":"悬停在"+corner+"的小鹿上展开小窗";
+                string sub=expanded && opt.cards?"点击「重新识别」预览选牌标注":
+                    opt.pinDock?"小鹿在对局中始终显示":"首轮选牌结束后小鹿会隐藏，鼠标靠近时显示";
+                Label(g,hint,0,h*.29f+155,tw,28,16,White,false,1);
+                Label(g,sub,0,h*.29f+191,tw,24,13,Gray,false,1);
                 g.Restore(content);
             }
             if(mode==2) {
@@ -360,8 +419,14 @@ namespace Tide
                 Label(g,"可在主窗口选择三张候选符文，再回来查看标注效果",0,footer+33,w,22,13,Gray,false,1);
             }
             string message=feedback.Enabled?(mode==0?"已确认英雄":"预览 · "+cards.Length+" 张卡牌"):null;
-            using(var tile=expanded?art.Panel(showHero,opt,s,mode==0,message):art.Dock(s,opt.dockLeft,message))
-                g.DrawImageUnscaled(tile,LabelLayout.PanelAt(size,s,tile.Width,opt.dockLeft));
+            int dy=DetailY(mode,s);
+            if((!expanded || dy!=0) && (mode!=1 || dockVisible || expanded))
+                using(var tile=art.Dock(s,opt.dockLeft,expanded?null:message))
+                    g.DrawImageUnscaled(tile,LabelLayout.PanelAt(size,s,tile.Width,opt.dockLeft));
+            g.TranslateTransform(0,dy);
+            if(expanded)
+                using(var tile=art.Panel(showHero,opt,s,mode==0,message))
+                    g.DrawImageUnscaled(tile,panel.Location);
             if(expanded && LabelLayout.ActionFor(mode==0,waiting,opt)!=RescanAction.None)
                 using(var button=OverlayArt.RescanTile(s))g.DrawImageUnscaled(button,LabelLayout.RescanAt(size,s,waiting,mode==0,opt.dockLeft).Location);
             if(expanded && mode!=0)

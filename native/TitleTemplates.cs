@@ -19,11 +19,13 @@ namespace Tide
             internal float[] Signal;
         }
         private readonly Dictionary<string,string> names;
+        private readonly FontStyle style;
         private readonly Dictionary<SizeF,List<Shape>> banks=new Dictionary<SizeF,List<Shape>>();
 
-        internal TitleTemplates(Dictionary<string,string> names)
+        internal TitleTemplates(Dictionary<string,string> names,FontStyle style=FontStyle.Bold)
         {
             this.names=new Dictionary<string,string>(names);
+            this.style=style;
         }
 
         // Clip empty margins and normalize brightness. Require a complete
@@ -91,7 +93,7 @@ namespace Tide
             int w=(int)Math.Ceiling(pixels*(length+2)),h=(int)Math.Ceiling(pixels*2);
             using(var image=new Bitmap(w,h))
             using(var g=Graphics.FromImage(image))
-            using(var font=new Font("Microsoft YaHei",pixels,FontStyle.Bold,GraphicsUnit.Pixel))
+            using(var font=new Font("Microsoft YaHei",pixels,style,GraphicsUnit.Pixel))
             using(var fmt=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center}){
                 g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
                 if(size.Height!=pixels)g.ScaleTransform(1,size.Height/pixels);

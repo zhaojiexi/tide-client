@@ -31,13 +31,14 @@ namespace Tide
     internal sealed class LobbyReader
     {
         internal const int TeamSize = 5;
-        private const int Grid = 14, Variants = 4;
+        private const int Grid = 14, PortraitVariants = 4;
         private readonly List<Portrait> portraits = new List<Portrait>();
         private readonly Dictionary<string, string> labels = new Dictionary<string, string>();
         private readonly TitleTemplates captionTemplates;
         private readonly TextReader text = new TextReader();
         private readonly System.Diagnostics.Stopwatch playerMiss = new System.Diagnostics.Stopwatch();
         private readonly Cache[] cache = new Cache[10 + TeamSize];
+        private readonly Cache[] teammateCaptions=new Cache[TeamSize];
         private static readonly Point[] samples = MakeSamples();
         private static readonly int[] neighbors = MakeNeighbors(samples);
         // The middle 8x8 samples still fit inside a slot when a close-up
@@ -62,7 +63,9 @@ namespace Tide
             if (!File.Exists(file)) return;
             using (var input = new BinaryReader(File.OpenRead(file)))
             {
-                if (input.ReadUInt32() != 0x31424c54) throw new InvalidDataException("Unknown lobby descriptors");
+                uint format = input.ReadUInt32();
+                if (format != 0x31424c54 && format != 0x32424c54)
+                    throw new InvalidDataException("Unknown lobby descriptors");
                 int count = input.ReadUInt16();
                 if (count < 1 || count > 512) throw new InvalidDataException("Invalid lobby descriptor count");
                 for (int i = 0; i < count; i++)
@@ -76,7 +79,13 @@ namespace Tide
                         string prior;
                         labels[name] = labels.TryGetValue(name, out prior) && prior != p.Id ? null : p.Id;
                     }
-                    for (int k = 0; k < Variants; k++)
+                    int variants = format == 0x32424c54 ? input.ReadByte() : PortraitVariants;
+                    if (variants != PortraitVariants && variants != 2 * PortraitVariants)
+                        throw new InvalidDataException("Invalid portrait variant count");
+                    p.Shape = new float[variants][];
+                    p.Core = new float[variants][];
+                    p.Team = new float[variants][];
+                    for (int k = 0; k < variants; k++)
                     {
                         var v = new float[samples.Length * 3];
                         for (int j = 0; j < v.Length; j++) v[j] = input.ReadByte();
@@ -156,6 +165,7 @@ namespace Tide
             playerMiss.Reset();
             if(all)Array.Clear(cache,0,cache.Length);
             else Array.Clear(cache, 10, TeamSize);
+            Array.Clear(teammateCaptions,0,TeamSize);
             text.ForgetPlayer(all);
         }
 
@@ -222,14 +232,14 @@ namespace Tide
             {
                 bool self = row == player;
                 if (!self && !readTeam) continue;
-                string id = Match(p, Local(TeamSlot(client,row),area), 10 + row);
                 Rectangle tag = Local(Box(client, 188, 176 + 120*row, 330, 206 + 120*row), area);
-                // Skins and swap controls can cover a portrait. Read only the
-                // champion caption, never the player name on the line below.
-                if (self || (id == null && p.IsText(tag, false)))
-                {
-                    string byName = CardId(text.Read(p,tag,self ? 2 : 12 + row,self));
-                    if (byName != null) id = id == null || id == byName ? byName : null;
+                // Read the champion caption above the player name. It stays
+                // useful when a skin or trade covers the teammate's artwork.
+                string byName=self ? CardId(text.Read(p,tag,2,true)) : ReadTeammateCaption(p,tag,row,client);
+                string id=byName;
+                if(self || byName==null){
+                    string byPortrait=Match(p,Local(TeamSlot(client,row),area),10+row);
+                    id=byName!=null && byPortrait!=null && byName!=byPortrait ? null : byName??byPortrait;
                 }
                 if (readTeam) result.Team[row] = id;
                 if (!self) continue;
@@ -237,6 +247,21 @@ namespace Tide
                 if (id == null) playerMiss.Start();
                 else playerMiss.Reset();
             }
+        }
+
+        private string ReadTeammateCaption(Pixels pixels,Rectangle tag,int row,Size client)
+        {
+            if(!pixels.IsText(tag,false))return null;
+            ulong signature=pixels.Fingerprint(tag);
+            Cache previous=teammateCaptions[row];
+            long now=System.Diagnostics.Stopwatch.GetTimestamp();
+            bool same=previous!=null && previous.Signature==signature;
+            if(same && (previous.Id!=null || now-previous.At<2*System.Diagnostics.Stopwatch.Frequency))return previous.Id;
+            string id=CardId(text.Read(pixels,tag,12+row,false,refresh:same));
+            if(id==null)
+                id=captionTemplates.MatchCaption(pixels.Data,pixels.W,tag,client.Height*(14f/(19*720)));
+            teammateCaptions[row]=new Cache {Signature=signature,Id=id,At=now};
+            return id;
         }
 
         private string CardId(string name)
@@ -355,9 +380,9 @@ namespace Tide
         private sealed class Portrait
         {
             internal string Id;
-            internal float[][] Shape = new float[Variants][];
-            internal float[][] Core = new float[Variants][];
-            internal float[][] Team = new float[Variants][];
+            internal float[][] Shape;
+            internal float[][] Core;
+            internal float[][] Team;
         }
 
         // Both masks preserve the sample order of the bundled descriptors.
@@ -399,6 +424,7 @@ namespace Tide
         {
             internal ulong Signature;
             internal string Id;
+            internal long At;
         }
 
         private static bool Normalize(float[] v,bool faded=false)
@@ -740,7 +766,7 @@ namespace Tide
                 catch (Exception) { } // No Chinese OCR language pack: keep portrait recognition.
             }
 
-            internal string Read(Pixels p, Rectangle r, int index, bool gold)
+            internal string Read(Pixels p, Rectangle r, int index, bool gold,bool refresh=false)
             {
                 if (engine == null) return "";
                 int cutoff = index >= ThinCaption ? 278 : index >= LightCaption ? 244 : 216;
@@ -755,7 +781,7 @@ namespace Tide
                         h = unchecked((h ^ (v > threshold ? 1UL : 0UL)) * 1099511628211UL);
                     }
                 Cache hit = prior[index];
-                if (hit != null && hit.Signature == h) return hit.Id;
+                if (!refresh && hit != null && hit.Signature == h) return hit.Id;
                 bool repeat = index >= 9 && index < 12;
                 double target = index < 3 || team ? 80.0 : 135.0;
                 int scale = index >= 6 && index < 9 ? 1 : Math.Max(1, Math.Min(4, (int)Math.Round(target / r.Height)));

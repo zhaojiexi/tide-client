@@ -22,9 +22,14 @@ const startupOption = { enabled:false, available:false, pending:false, message:'
 let startupCheckHandled = false;
 const checkInterval = 6 * 60 * 60 * 1000;
 let checkTimer;
+const dockPreferences = {
+  dockLeft:'overlayDockLeft', clickToExpand:'overlayClickToExpand', pinDock:'overlayPinDock'
+};
 const overlay = {
   enabled:!!bridge && localStorage.getItem('overlayEnabled')!=='false',
-  dockLeft:localStorage.getItem('overlayDockLeft')==='true',
+  dockLeft:localStorage.getItem(dockPreferences.dockLeft)==='true',
+  clickToExpand:localStorage.getItem(dockPreferences.clickToExpand)!=='false',
+  pinDock:localStorage.getItem(dockPreferences.pinDock)==='true',
   bench:true, panel:true, cards:true, opacity:1, manual:false
 };
 let overlayStatus = overlay.enabled?'等待英雄联盟窗口进入前台':'实战识别已关闭';
@@ -558,9 +563,22 @@ function receiveOverlay(info) {
   render();
   if (modal.open && modal.matches('.overlay-dialog')) showOverlay();
 }
+function syncDockPreferences() {
+  const hint=modal.querySelector('#dock-hint');
+  if (!hint) return;
+  for (const key of Object.keys(dockPreferences)) {
+    modal.querySelector(`[data-overlay="${key}"]`).disabled=!overlay.panel;
+  }
+  const corner=overlay.dockLeft?'左上角':'右上角';
+  const reveal=overlay.pinDock ? `小鹿常驻${corner}` : `首次选牌后，移到${corner}唤出小鹿`;
+  hint.textContent=overlay.panel
+    ? `选人时悬停展开。局内${reveal}，${overlay.clickToExpand?'点击':'悬停'}展开。`
+    : '开启「出装小窗」后可设置小鹿的位置和展开方式。';
+}
 function showOverlay() {
-  const previews = [['lobby','lobby','预览选人界面'],['cards','cards','预览三选一'],['panel','overlay','预览悬停小窗']];
-  const options = [['bench','队伍和备战席'],['cards','选牌胜率'],['panel','悬停小窗'],['dockLeft','小鹿放在左上角']];
+  const previews = [['lobby','lobby','预览选人界面'],['cards','cards','预览三选一'],['panel','overlay','预览局内小窗']];
+  const options = [['bench','队伍和备战席'],['cards','选牌胜率'],['panel','出装小窗'],['dockLeft','小鹿放在左上角'],
+    ['clickToExpand','点击小鹿展开局内小窗'],['pinDock','对局中始终显示小鹿']];
   openModal('局内浮窗',`<div class="overlay-settings scroll">
     <div class="preview-actions">${previews.map(([value,glyph,label])=>
       `<button ${action('preview',value)}>${icon(glyph,23)}${label}</button>`).join('')}</div>
@@ -569,12 +587,14 @@ function showOverlay() {
     <div class="overlay-controls">
       <label class="overlay-toggle"><strong>实战识别</strong><small>下次启动沿用此设置</small>
         <input type="checkbox" role="switch" aria-label="实战识别" data-overlay="enabled" ${overlay.enabled?'checked':''} ${bridge?'':'disabled'}></label>
-      <p>点「重新识别」可重读英雄或候选卡。自动识别只处理前台游戏的局部画面，不保存截图。</p>
+      <p>点「重新识别」可重读英雄或候选卡。仅识别前台游戏局部画面，不保存截图。</p>
       <div class="overlay-options">${options.map(([key,label])=>
         `<label class="checkline"><input type="checkbox" data-overlay="${key}" ${overlay[key]?'checked':''}>${label}</label>`).join('')}</div>
+      <p id="dock-hint" aria-live="polite"></p>
     </div>
     <div class="overlay-state"><span>当前状态</span><span id="overlay-status" role="status">${escapeText(overlayStatus)}</span></div>
   </div>`,'overlay-dialog');
+  syncDockPreferences();
 }
 function dataBusy() {
   return ['starting','saving','checking','loading'].includes(settings.status);
@@ -786,9 +806,11 @@ document.addEventListener('input',event=>{
     scheduleChecks();
   }
   const key=event.target.dataset.overlay;
-  if (['enabled','bench','panel','cards','dockLeft'].includes(key)) {
+  const dockOption=Object.hasOwn(dockPreferences,key);
+  if (['enabled','bench','panel','cards'].includes(key) || dockOption) {
     overlay[key]=event.target.checked;
-    if (key==='dockLeft') localStorage.setItem('overlayDockLeft',String(overlay.dockLeft));
+    if (dockOption) localStorage.setItem(dockPreferences[key],String(overlay[key]));
+    if (key==='panel' || dockOption) syncDockPreferences();
     if (key==='enabled') {
       localStorage.setItem('overlayEnabled',String(overlay.enabled));
       inSession=false;

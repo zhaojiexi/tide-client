@@ -237,6 +237,52 @@ def check_schedule(browser):
     page.close()
 
 
+def check_dock_preferences(browser):
+    page = browser.new_page(viewport={"width": 1024, "height": 650})
+    page.route("**/*", serve)
+    page.add_init_script(STUB)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+
+    def config():
+        return page.evaluate("JSON.parse(sent.filter(x=>x.startsWith('overlay:')).at(-1).slice(8))")
+
+    def start():
+        page.goto(BASE + "www/index.html", wait_until="domcontentloaded")
+        page.locator("#overlay-launch").click()
+        expect(page.locator("#dock-hint")).to_be_visible()
+
+    start()
+    click = page.locator("[data-overlay=clickToExpand]")
+    pin = page.locator("[data-overlay=pinDock]")
+    left = page.locator("[data-overlay=dockLeft]")
+    panel = page.locator("[data-overlay=panel]")
+    expect(click).to_be_checked()
+    expect(pin).not_to_be_checked()
+    assert config()["clickToExpand"] and not config()["pinDock"]
+    expect(page.locator("#dock-hint")).to_contain_text("右上角唤出小鹿，点击展开")
+    click.uncheck()
+    assert not config()["clickToExpand"] and not config()["pinDock"]
+    pin.check()
+    left.check()
+    assert config()["pinDock"] and config()["dockLeft"]
+    panel.uncheck()
+    for item in (click, pin, left):
+        expect(item).to_be_disabled()
+    assert not config()["panel"] and config()["cards"] and config()["bench"]
+    panel.check()
+    expect(page.locator("#dock-hint")).to_contain_text("局内小鹿常驻左上角，悬停展开")
+    page.get_by_role("button", name="预览局内小窗").click()
+    assert page.evaluate("sent.at(-1)") == "preview:panel"
+    start()
+    expect(click).not_to_be_checked()
+    expect(pin).to_be_checked()
+    expect(left).to_be_checked()
+    assert not config()["clickToExpand"] and config()["pinDock"] and config()["dockLeft"]
+    assert not errors, errors
+    page.close()
+
+
 if __name__ == "__main__":
     with sync_playwright() as driver:
         try:
@@ -248,5 +294,7 @@ if __name__ == "__main__":
             print("PASS startup update dialog, deferral, opt-out, manual check and explicit install")
             check_schedule(browser)
             print("PASS six-hour schedule, restart, failures, separate manual checks and offline mode")
+            check_dock_preferences(browser)
+            print("PASS overlay defaults, dock controls, preview, native messages and restart")
         finally:
             browser.close()

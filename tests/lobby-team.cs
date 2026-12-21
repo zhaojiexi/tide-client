@@ -7,6 +7,8 @@ using System.IO;
 using System.Linq;
 using System.Web.Script.Serialization;
 using Tide;
+using Windows.Globalization;
+using Windows.Media.Ocr;
 
 class LobbyTeam
 {
@@ -120,6 +122,25 @@ class LobbyTeam
         return missing+wrong;
     }
 
+    static void CheckTeammateCaption(LobbyReader reader,Bitmap atlas,Dictionary<string,int> index,Size size)
+    {
+        if(!OcrEngine.IsLanguageSupported(new Language("zh-CN")))return;
+        var area=LobbyReader.Areas(size)[1];
+        using(var column=new Bitmap(area.Width,area.Height))
+        using(var font=new Font("Microsoft YaHei",14*size.Height/720f,FontStyle.Bold,GraphicsUnit.Pixel)){
+            using(var g=Graphics.FromImage(column)){
+                Draw(g,atlas,index,size,Example,false);
+                int x=125*size.Width/1280-area.Left;
+                g.FillRectangle(Brushes.Black,x,0,column.Width-x,column.Height);
+                g.DrawString("祖安狂人",font,Brushes.Ivory,x,117*size.Height/720f-area.Top);
+            }
+            var expected=(string[])Example.Clone();
+            expected[0]="36";
+            Check(reader,column,size,expected,null);
+        }
+        Console.WriteLine("PASS "+size.Height+"p teammate caption takes precedence over the portrait");
+    }
+
     [MTAThread]
     static int Main(string[] args)
     {
@@ -147,6 +168,7 @@ class LobbyTeam
             {
                 var size=new Size(h*16/9,h);
                 CheckPlayer(reader,atlas,index,size);
+                CheckTeammateCaption(reader,atlas,index,size);
                 foreach (bool swap in new[]{false,true})
                 foreach (int shift in new[]{0,-1,1})
                     errors+=Sweep(reader,atlas,index,heroes,size,swap,shift);

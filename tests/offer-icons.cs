@@ -37,20 +37,24 @@ class OfferIcons
         }
         return img;
     }
-    internal static Bitmap Titles(Size size,string[] ids,int offset=0,bool tags=false,bool compact=false)
+    internal static Bitmap Titles(Size size,string[] ids,int offset=0,bool tags=false,bool compact=false,bool thin=false)
     {
         var rect=CardReader.Band(size);
         var img=new Bitmap(rect.Width,rect.Height);
         var centers=CardReader.Anchors(size,ids.Length);
         using(var g=Graphics.FromImage(img))
-        using(var font=new Font("Microsoft YaHei",(float)((compact?20:26)*size.Height/1080.0),FontStyle.Bold,GraphicsUnit.Pixel))
+        using(var font=new Font("Microsoft YaHei",(float)((thin?(compact?19:25):(compact?20:26))*size.Height/1080.0),
+                                thin?FontStyle.Regular:FontStyle.Bold,GraphicsUnit.Pixel))
         using(var fmt=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center}){
             g.Clear(compact?Color.FromArgb(4,18,21):Color.FromArgb(38,39,52));
             g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
             for(int i=0;i<ids.Length;i++){
                 if(String.IsNullOrEmpty(ids[i]))continue;
                 float x=centers[i].X-rect.X, y=(float)(size.Height*(compact?.412:.41)-rect.Y)+offset;
-                g.DrawString(names[ids[i]],font,Brushes.Ivory,x,y,fmt);
+                g.DrawString(names[ids[i]],font,thin?Brushes.LightGray:Brushes.Ivory,x,y,fmt);
+                if(thin)
+                    foreach(int side in new[]{-1,1})
+                        g.FillRectangle(Brushes.LightGray,x+side*size.Height*.142f-1,0,2,rect.Height);
                 if(compact || (tags && i<2)){
                     float w=size.Height*.032f;
                     g.FillRectangle(Brushes.Ivory,x-w/2,y+size.Height*.018f,w,size.Height*.013f);
@@ -653,6 +657,242 @@ class OfferIcons
         Check(scan(swapped,swapped).SequenceEqual(swapped),"Lost unchanged middle titles on a four-card reroll");
         Console.WriteLine("PASS {0}p partial rerolls, animation, icon veto, reset and layout change",size.Height);
     }
+    static void LateArtwork(string root)
+    {
+        var size=new Size(1920,1080);
+        var cards=new[]{"3085","1105","1386"};
+        var omitted=new[]{"3085","1105",""};
+        using(var band=Titles(size,cards))
+        using(var initial=Icons(size,new[]{"3085","1105","3132"}))
+        using(var firstRetry=Icons(size,new[]{"3132","3132","3132"}))
+        using(var final=Icons(size,new[]{"3132","3132","1386"})){
+            int calls=0;
+            var reader=new CardReader(names,(sheet,count,timeout)=>{
+                calls++;
+                return cards.Select(id=>names[id]).ToArray();
+            });
+            var result=reader.VerifyIcons(initial,size,reader.Read(band,size),root);
+            Check(result.SequenceEqual(omitted),"Covered artwork should leave only one slot blank");
+            System.Threading.Thread.Sleep(180);
+            result=reader.VerifyIcons(firstRetry,size,reader.Read(band,size,true,omitted),root);
+            Check(result.SequenceEqual(omitted),"A conflicting retry must not change other slots");
+            System.Threading.Thread.Sleep(450);
+            result=reader.VerifyIcons(final,size,reader.Read(band,size,true,omitted),root);
+            Check(result.SequenceEqual(cards),"The correct late artwork did not fill the missing slot");
+            Check(calls==1 && reader.Read(band,size).SequenceEqual(cards) && !reader.NeedsIconCheck,
+                  "Late artwork must reuse text and stop retrying once verified");
+        }
+        Console.WriteLine("PASS late artwork retries only the missing slot");
+    }
+
+    static void ShiftedCompactTitles(string root,Size size,CardReader reader)
+    {
+        foreach(var cards in new[]{new[]{"3085","1105","1386"},new[]{"3085","1105","1386","3132"}})
+        foreach(int dy in new[]{-25,-20,-15,-10,10,15,20,25}){
+            reader.ForgetOffer();
+            using(var band=Titles(size,cards,dy,compact:true))
+            using(var icons=Icons(size,cards,compact:true)){
+                string[] result=null;
+                for(int i=0;i<5;i++)
+                    result=reader.VerifyIcons(icons,size,reader.Read(band,size,true,i>=2?result:null),root);
+                Check(result.SequenceEqual(cards),"Shifted compact title lost at "+dy+"px with "+cards.Length+" cards");
+            }
+        }
+        Console.WriteLine("PASS 16 compact three/four-card title offsets with Windows OCR");
+    }
+
+    static Bitmap ShiftHorizontal(Bitmap raw,int dx)
+    {
+        var image=new Bitmap(raw.Width,raw.Height);
+        using(var g=Graphics.FromImage(image)){
+            g.Clear(raw.GetPixel(0,0));
+            g.DrawImageUnscaled(raw,dx,0);
+        }
+        return image;
+    }
+
+    static void HorizontalLayout(string root,Size size,CardReader reader)
+    {
+        foreach(var cards in new[]{new[]{"3085","1105","1386"},new[]{"3085","1105","1386","3132"}})
+        foreach(int dx in new[]{-48,-32,-16,16,32,48}){
+            reader.ForgetOffer();
+            using(var raw=Titles(size,cards,compact:true))
+            using(var rawIcons=Icons(size,cards,compact:true))
+            using(var band=ShiftHorizontal(raw,dx))
+            using(var icons=ShiftHorizontal(rawIcons,dx)){
+                string[] result=reader.VerifyIcons(icons,size,reader.Read(band,size),root);
+                Check(result.SequenceEqual(cards),"Shifted offer lost at X="+dx+" with "+cards.Length+" cards");
+                Check(reader.OfferAnchors.Zip(CardReader.Anchors(size,cards.Length),
+                    (actual,standard)=>Math.Abs(actual.X-standard.X-dx)<=9).All(correct=>correct),
+                    "The labels did not follow the detected card centers");
+            }
+        }
+        Console.WriteLine("PASS 12 horizontal layouts with live OCR, icon recognition and badge positions");
+    }
+
+    static void ThinHeadingChecks(string root)
+    {
+        var reader=new CardReader(names,liveVerification:true);
+        foreach(bool compact in new[]{true,false}){
+            var size=compact?new Size(1920,1080):new Size(1600,900);
+            var cards=compact?new[]{"1018","2099","3149"}:new[]{"1087","2157","1046","3025"};
+            int dx=compact?0:-7;
+            reader.ForgetOffer();
+            using(var raw=Titles(size,cards,compact?0:-14,compact:compact,thin:true))
+            using(var image=Icons(size,cards,compact))
+            using(var band=ShiftHorizontal(raw,dx))
+            using(var strip=ShiftHorizontal(image,dx)){
+                string[] pending=null;
+                for(int i=0;i<2;i++){
+                    var first=reader.Read(band,size,true,new string[cards.Length]);
+                    var result=reader.VerifyIcons(strip,size,first,root);
+                    Check(result.SequenceEqual(cards) && reader.FreshSlots==(1<<cards.Length)-1,
+                          "Thin headings, frame edges or sub-threshold horizontal drift broke live confirmation");
+                    pending=result;
+                }
+                Check(reader.Read(band,size,true,pending).SequenceEqual(cards) && reader.FreshSlots==0,
+                      "A stable thin heading must use the confirmed cache");
+            }
+        }
+        Console.WriteLine("PASS thin titles, borders, small horizontal offsets and fresh two-frame confirmation");
+    }
+
+    static void LiveConfirmation(string root)
+    {
+        var size=new Size(1920,1080);
+        foreach(var cards in new[]{new[]{"3085","1105","1386"},new[]{"3085","1105","1386","3132"}})
+        using(var band=Titles(size,cards))
+        using(var strip=Icons(size,cards)){
+            foreach(bool isolated in new[]{false,true}){
+                int batches=0,singles=0,captures=0;
+                var reader=new CardReader(names,(sheet,count,timeout)=>{
+                    if(count==1){
+                        int slot=singles++%cards.Length;
+                        return new[]{isolated ? names[cards[slot]] : ""};
+                    }
+                    batches++;
+                    return cards.Select(id=>isolated ? "" : names[id]).ToArray();
+                },liveVerification:true);
+                Func<string[],string[]> scan=confirmed=>{
+                    var raw=reader.Read(band,size,true,confirmed,beforeOcr:()=>captures++);
+                    return reader.NeedsIconCheck ? reader.VerifyIcons(strip,size,raw,root) : raw;
+                };
+                var empty=new string[0];
+                if(isolated)Check(scan(empty).Length==0,"A blank batch produced a candidate");
+                var first=scan(empty);
+                Check(first.SequenceEqual(cards),"Failed to read initial live titles");
+                var second=scan(new string[cards.Length]);
+                Check(second.SequenceEqual(first) && reader.FreshSlots==(1<<cards.Length)-1,
+                      "Live confirmation failed to repeat the successful OCR path");
+                Check(captures==(isolated?3:2) && batches==(isolated?1:2) && singles==(isolated?2*cards.Length:0),
+                      "Unexpected number of independent captures or OCR calls");
+                int before=captures;
+                Check(scan(second).SequenceEqual(cards) && reader.FreshSlots==0 && captures==before &&
+                      !reader.NeedsIconCheck,"A stable confirmed offer triggered more OCR or fresh evidence");
+            }
+        }
+        var expected=new[]{"3018","3132","3081"};
+        using(var band=Titles(size,expected))
+        using(var good=Icons(size,expected))
+        using(var changed=Icons(size,new[]{"3132","3018","3081"})){
+            int singles=0;
+            var reader=new CardReader(names,(sheet,count,timeout)=>count==1 ?
+                                      new[]{names[expected[singles++%3]]} : expected.Select(id=>names[id]).ToArray(),
+                                      liveVerification:true);
+            var first=reader.VerifyIcons(good,size,reader.Read(band,size),root);
+            Check(first.SequenceEqual(expected),"Missing first live offer");
+            var next=reader.Read(band,size,true,new string[3]);
+            Check(reader.NeedsIconCheck,"A cached icon verdict bypassed live confirmation");
+            var checkedAgain=reader.VerifyIcons(changed,size,next,root);
+            Check(checkedAgain[0]=="" && checkedAgain[1]=="" && checkedAgain[2]==expected[2],
+                  "Second-frame artwork conflict must veto the affected slots");
+            var retry=reader.Read(band,size,true,new string[3]);
+            Check(reader.VerifyIcons(good,size,retry,root).SequenceEqual(expected) && singles==3,
+                  "A lone surviving slot must not prevent recovery of the other titles");
+        }
+        Console.WriteLine("PASS two-frame live OCR for three and four cards, isolated recovery, icon veto and stable cache");
+    }
+
+    static void IndependentConfirmation()
+    {
+        var size=new Size(1920,1080);
+        var expected=new[]{"3085","1105","1386"};
+        var wrong=new[]{"3085","1105","3132"};
+        int singles=0;
+        var reader=new CardReader(names,(sheet,count,timeout)=>{
+            if(count!=1)return wrong.Select(id=>names[id]).ToArray();
+            return new[]{names[expected[singles++%3]]};
+        },liveVerification:true);
+        using(var band=Titles(size,expected)){
+            var read=reader.Read(band,size,false);
+            Check(read.SequenceEqual(wrong) && reader.FreshSlots==7,"Expected a simulated initial OCR mistake");
+            read=reader.Read(band,size,false,new string[3]);
+            Check(singles==1 && reader.FreshSlots==1,"Cache replay counted as an independent confirmation");
+            read=reader.Read(band,size,false,new[]{"3085","",""});
+            Check(singles==2 && reader.FreshSlots==2,"Did not independently read the second slot");
+            read=reader.Read(band,size,false,new[]{"3085","1105",""});
+            Check(singles==3 && reader.FreshSlots==4 && read.SequenceEqual(expected),
+                  "Independent OCR did not correct the cached mistake");
+        }
+        Console.WriteLine("PASS independent per-slot OCR corrects an initially misread static title");
+        int calls=0;
+        var textOnly=new CardReader(names,(sheet,count,timeout)=>{
+            calls++;
+            if(count==1)return new[]{""};
+            return expected.Select(id=>names[id]).ToArray();
+        },liveVerification:true);
+        using(var band=Titles(size,expected)){
+            var first=textOnly.Read(band,size,false);
+            var second=textOnly.Read(band,size,false,new string[3]);
+            Check(first.SequenceEqual(expected) && second.SequenceEqual(expected) &&
+                  textOnly.FreshSlots==1 && calls==3 && !textOnly.NeedsIconCheck,
+                  "Missing artwork requires fresh exact title recovery, not cache replay");
+        }
+        Console.WriteLine("PASS fresh exact title recovery when a patch mismatch disables artwork");
+    }
+
+    static void KnownTitleAlias(string root)
+    {
+        var size=new Size(1920,1080);
+        var cards=new[]{"3085","1136","1386"};
+        using(var band=Titles(size,cards))
+        using(var matching=Icons(size,cards))
+        using(var empty=Icons(size,new[]{"3085","","1386"})){
+            var reader=new CardReader(names,(sheet,count,timeout)=>count==1 ? new[]{""} :
+                new[]{names["3085"],"扇巴学",names["1386"]});
+            var first=reader.Read(band,size);
+            Check(first[1]=="" && reader.VerifyIcons(empty,size,first,root)[1]=="",
+                  "A known alias was accepted without its artwork");
+            reader.ForgetOffer();
+            Check(reader.VerifyIcons(matching,size,reader.Read(band,size),root).SequenceEqual(cards),
+                  "The matching artwork did not verify a known OCR alias");
+        }
+        Console.WriteLine("PASS whole-title OCR aliases require matching artwork");
+    }
+
+    static void SaveLayout(string root)
+    {
+        var size=new Size(1920,1080);
+        string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"layout-"+Guid.NewGuid().ToString("N")+".txt");
+        try{
+            foreach(var cards in new[]{new[]{"3085","1105","1386"},new[]{"3085","1105","1386","3132"}}){
+                // A new reader should carry the first resolution/layout entry
+                // forward when a different card count is confirmed.
+                var reader=new CardReader(names,(sheet,count,timeout)=>cards.Select(id=>names[id]).ToArray(),path);
+                using(var band=Titles(size,cards,-20))
+                using(var icons=Icons(size,cards)){
+                    var result=reader.VerifyIcons(icons,size,reader.Read(band,size),root);
+                    Check(result.SequenceEqual(cards),"Calibration fixture did not recognize its cards");
+                }
+                Check(File.Exists(path),"Known shifted titles did not save the layout");
+                Check(File.ReadAllLines(path).Length==cards.Length-2,"Three- and four-card layout entries should coexist");
+            }
+        }finally{
+            if(File.Exists(path))File.Delete(path);
+        }
+        Console.WriteLine("PASS separate three- and four-card layout entries survive reader restart");
+    }
+
     [MTAThread]
     static int Main(string[] args)
     {
@@ -680,6 +920,11 @@ class OfferIcons
         TemplateChecks(verifier);
         FailedOfferRetry(root);
         SmallTitleRetry(root);
+        LateArtwork(root);
+        KnownTitleAlias(root);
+        SaveLayout(root);
+        LiveConfirmation(root);
+        IndependentConfirmation();
         foreach(int height in new[]{720,1080,1440}){
             var size=new Size(height*16/9,height);
             TaggedTitles(root,size);
@@ -748,6 +993,9 @@ class OfferIcons
         // slots. Different Windows OCR versions may abstain on different text.
         // Count those separately from misidentification and layout failures.
         if(!reader.Status.Contains("安装") && !reader.Status.Contains("无法启动")){
+            ThinHeadingChecks(root);
+            ShiftedCompactTitles(root,screen,reader);
+            HorizontalLayout(root,screen,reader);
             string[] set={"3018","3132","3081","1058"};
             int correct=0, blankSlots=0, shortConfirmed=0;
             foreach(int height in new[]{720,1080,1440}){

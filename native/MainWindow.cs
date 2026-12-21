@@ -596,6 +596,16 @@ namespace Tide
                     dock.click();
                     result.dockRight=!dock.checked && !overlay.dockLeft && localStorage.getItem('overlayDockLeft')==='false';
                     localStorage.removeItem('overlayDockLeft');
+                    const trigger=get('[data-overlay=clickToExpand]'), pin=get('[data-overlay=pinDock]');
+                    result.dockDefaults=trigger.checked && overlay.clickToExpand && !pin.checked && !overlay.pinDock;
+                    trigger.click(); pin.click();
+                    result.dockCustom=!overlay.clickToExpand && overlay.pinDock &&
+                        localStorage.getItem('overlayClickToExpand')==='false' && localStorage.getItem('overlayPinDock')==='true';
+                    trigger.click(); pin.click();
+                    result.dockRestored=overlay.clickToExpand && !overlay.pinDock &&
+                        localStorage.getItem('overlayClickToExpand')==='true' && localStorage.getItem('overlayPinDock')==='false';
+                    localStorage.removeItem('overlayClickToExpand');
+                    localStorage.removeItem('overlayPinDock');
                     live.click();
                     result.rememberOff=!live.checked && localStorage.getItem('overlayEnabled')==='false';
                     live.click();

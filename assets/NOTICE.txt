@@ -1,5 +1,7 @@
 游戏资源说明
 
+浮窗图标「奶糖鹿」由本项目使用 OpenAI 图像生成工具制作。
+
 英雄头像、海克斯与装备图标来自英雄联盟国服公开游戏素材，相关权利归 Riot Games、腾讯及原权利人所有。图标用于辨识游戏内的英雄、海克斯和装备，已在本地转换为 WebP 格式。应用由第三方独立制作。
 
 https://game.gtimg.cn/images/lol/act/img/champion/
@@ -8,6 +10,13 @@ https://game.gtimg.cn/images/lol/act/img/item/
 https://game.gtimg.cn/images/lol/act/img/spell/
 
 召唤师技能图标来自上述腾讯公开资料。浮窗图集与头像匹配特征由本地游戏图标生成。
+
+备战席第二套头像匹配特征来自拳头客户端头像，由 CommunityDragon 提取，并通过 AramHex 的客户端头像快照生成。本程序内置比对特征。
+https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/champion-icons/
+https://github.com/czgreat/aramhex/blob/29fe18f3f74f54ba6bb1d76024ea8eec9ed75930/lolhex/data/client_icons.json
+
+部分海克斯卡名的整词 OCR 别名来自 AramHex 的已知误读记录，沿用其 MIT 许可。
+https://github.com/czgreat/aramhex/blob/29fe18f3f74f54ba6bb1d76024ea8eec9ed75930/lolhex/data/augment_aliases.json
 
 五杀乐队专项统计由 AramHex（czgreat/aramhex-data）提供。已筛选四项技能强化的国服常规模式胜率、场次和小样本标记并转换格式。按 CC BY-NC 4.0 署名，仅限非商业使用。
 https://github.com/czgreat/aramhex-data

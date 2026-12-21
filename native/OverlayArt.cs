@@ -14,6 +14,7 @@ namespace Tide
 {
     internal sealed class OverlayOptions
     {
+        public OverlayOptions() { clickToExpand=true; }
         public string hero { get; set; }
         public int stage { get; set; }
         public string[] candidates { get; set; }
@@ -21,6 +22,8 @@ namespace Tide
         public bool bench { get; set; }
         public bool panel { get; set; }
         public bool dockLeft { get; set; }
+        public bool clickToExpand { get; set; }
+        public bool pinDock { get; set; }
         public bool cards { get; set; }
         public int opacity { get; set; }
         public bool manual { get; set; }
@@ -258,7 +261,9 @@ namespace Tide
             var dir = Path.Combine(Program.SiteDirectory, "assets");
             tiles = new Bitmap(Path.Combine(dir, "overlay.png"));
             index = new JavaScriptSerializer().Deserialize<Dictionary<string,int>>(File.ReadAllText(Path.Combine(dir, "overlay.json")));
-            dockDeer = new Bitmap(Path.Combine(dir, "dock-deer.png"));
+            // Decode the large artwork once and keep a 4x copy for high-DPI dock redraws.
+            using (var source = new Bitmap(Path.Combine(dir, "dock-deer.png")))
+                dockDeer = Tile(46,46,4f,g=>g.DrawImage(source,0,0,46,46));
         }
         public void Dispose() { tiles.Dispose(); dockDeer.Dispose(); }
         internal static void Setup(Graphics g)
@@ -317,14 +322,21 @@ namespace Tide
             using (var g=Graphics.FromImage(bitmap)) { Setup(g); g.ScaleTransform(scale,scale); draw(g); }
             return bitmap;
         }
+        private static void DrawDockMessage(Graphics g,int x,string feedback)
+        {
+            Box(g,x,8,129,34,9,Color.FromArgb(242,12,26,37),Color.FromArgb(58,124,122));
+            Text(g,feedback,x+2,8,125,34,13,Mint,true,1);
+        }
+        internal static Bitmap DockMessage(float scale,bool left,string feedback)
+        {
+            return Tile(137,50,scale,g=>DrawDockMessage(g,left?7:1,feedback));
+        }
         internal Bitmap Dock(float scale,bool left,string feedback=null)
         {
             int extra=string.IsNullOrEmpty(feedback)?0:137;
             return Tile(50+extra,50,scale,g=>{
                 if(extra>0){
-                    int x=left?57:1;
-                    Box(g,x,8,129,34,9,Color.FromArgb(242,12,26,37),Color.FromArgb(58,124,122));
-                    Text(g,feedback,x+2,8,125,34,13,Mint,true,1);
+                    DrawDockMessage(g,left?57:1,feedback);
                     if(!left)g.TranslateTransform(extra,0);
                 }
                 g.DrawImage(dockDeer,2,2,46,46);

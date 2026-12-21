@@ -30,6 +30,7 @@ $buttonFor = $layout.GetMethod('RescanAt',$static)
 $mainFor = $layout.GetMethod('MainAt',$static)
 $boundsFor = $layout.GetMethod('PanelBounds',$static)
 $actionFor = $layout.GetMethod('ActionFor',$static)
+$offsetFor = $layout.GetMethod('DetailOffset',$static)
 if (-not ($buttonFor -and $mainFor -and $boundsFor -and $actionFor)) {
     throw 'Build the client with lobby overlay support before running this test.'
 }
@@ -37,6 +38,59 @@ if (-not ($buttonFor -and $mainFor -and $boundsFor -and $actionFor)) {
 function Assert-TideOverlay([bool]$Valid,[string]$Message) {
     if (-not $Valid) { throw "FAIL $Message" }
 }
+
+# Check the same clock-driven state used by the game, without sleeping or
+# moving the real pointer. All input times below are milliseconds.
+Assert-TideOverlay ($options.clickToExpand -and !$options.pinDock) 'safe defaults on older settings'
+$dockType=$assembly.GetType('Tide.DockState')
+$state=[Activator]::CreateInstance($dockType,$true)
+$dockStart=$dockType.GetMethod('BeginGame',$instance)
+$dockOffer=$dockType.GetMethod('ObserveOffer',$instance)
+$dockMove=$dockType.GetMethod('Move',$instance)
+$dockToggle=$dockType.GetMethod('Toggle',$instance)
+$dockOpen=$dockType.GetProperty('Expanded',$instance)
+$dockShown=$dockType.GetMethod('Visible',$instance)
+$options.cards=$true
+function Test-TideDockVisible([long]$Time) {
+    return $dockShown.Invoke($state,@($Time,$false,$options,$false))
+}
+function Move-TideDockPointer([long]$Time,[int]$X,[int]$Y) {
+    $dockMove.Invoke($state,@($Time,$false,$true,[Drawing.Point]::new($X,$Y),
+        [Drawing.Rectangle]::new(100,100,50,50),[Drawing.Rectangle]::new(100,154,362,511),[single]1))
+}
+$dockStart.Invoke($state,@([long]0))
+Assert-TideOverlay (Test-TideDockVisible 1) 'icon visible at match start'
+$dockOffer.Invoke($state,@([long]100,$true,$true))
+$dockOffer.Invoke($state,@([long]200,$true,$false))
+Assert-TideOverlay (Test-TideDockVisible 900) 'transient OCR miss keeps icon on a card surface'
+$dockOffer.Invoke($state,@([long]1000,$false,$false))
+Assert-TideOverlay ((Test-TideDockVisible 1499) -and !(Test-TideDockVisible 1500)) 'first offer hides after half a second'
+$dockOffer.Invoke($state,@([long]2000,$true,$false))
+Assert-TideOverlay (Test-TideDockVisible 2000) 'an unreadable later offer still reveals the rescan entry'
+$dockOffer.Invoke($state,@([long]2100,$false,$false))
+Move-TideDockPointer 2200 82 92
+Assert-TideOverlay ((Test-TideDockVisible 2200) -and !$dockOpen.GetValue($state)) 'nearby movement reveals only the icon'
+Move-TideDockPointer 2300 120 120
+Move-TideDockPointer 2425 0 0
+Assert-TideOverlay (!$dockOpen.GetValue($state) -and (Test-TideDockVisible 3799) -and !(Test-TideDockVisible 3800)) 'crossing the icon cannot expand it'
+Move-TideDockPointer 4000 125 125
+$dockToggle.Invoke($state,@([long]4000))
+Move-TideDockPointer 4100 0 0
+Move-TideDockPointer 6000 160 250
+Move-TideDockPointer 6200 0 0
+Move-TideDockPointer 8199 0 0
+Assert-TideOverlay $dockOpen.GetValue($state) 're-entering panel resets the leave deadline'
+Move-TideDockPointer 8200 0 0
+Assert-TideOverlay (!$dockOpen.GetValue($state) -and !(Test-TideDockVisible 8200)) 'leaving the panel closes it after two seconds'
+$options.pinDock=$true
+Assert-TideOverlay (Test-TideDockVisible 8500) 'pinned mode keeps the icon'
+$options.panel=$false
+Assert-TideOverlay (!(Test-TideDockVisible 8500)) 'panel switch overrides pinning'
+$options.panel=$true
+$options.pinDock=$false
+$dockStart.Invoke($state,@([long]9000))
+Assert-TideOverlay ((Test-TideDockVisible 9001) -and !(Test-TideDockVisible 309000)) 'new match resets state and missing first offer has a timeout'
+Write-Output 'PASS game dock timing, pinning, later offers, movement and game reset'
 
 # A missing champion needs a hero scan even with card labels turned off.
 foreach ($cards in @($false,$true)) {
@@ -83,6 +137,11 @@ foreach ($size in @([Drawing.Size]::new(720,480),[Drawing.Size]::new(1280,720),
             Assert-TideOverlay ($screen.Contains($panel) -and $panel.Contains($hot)) "panel off screen at $size waiting=$waiting"
             Assert-TideOverlay ($panel.Contains($button) -and $button.Width -gt 0 -and $button.Height -gt 0) "button outside panel at $size waiting=$waiting"
             Assert-TideOverlay ($panel.Contains($main) -and $button.Size.Equals($main.Size)) "main button outside panel or wrong size at $size waiting=$waiting"
+            $dy=$offsetFor.Invoke($null,@($scale))
+            $panel.Offset(0,$dy)
+            $button.Offset(0,$dy)
+            $main.Offset(0,$dy)
+            Assert-TideOverlay ($screen.Contains($panel) -and !$panel.IntersectsWith($hot) -and $panel.Contains($main) -and $panel.Contains($button)) "click mode clips or overlaps at $size"
         }
     }
 }
@@ -108,7 +167,8 @@ try {
                 if ($feedback) { Assert-TideOverlay ($dock.GetPixel(($dock.Width-12-$x),25).A -gt 200) 'scan feedback missing beside icon' }
                 $dot = $dock.GetPixel(($x+42),42)
                 Assert-TideOverlay ($dot.A -gt 220 -and $dot.G -gt 200 -and $dot.R -lt 160) 'dock status dot missing'
-                $fur = $dock.GetPixel(($x+25),30)
+                # Sample the golden forehead, above the cream muzzle and pink cheeks.
+                $fur = $dock.GetPixel(($x+20),21)
                 Assert-TideOverlay ($dock.GetPixel(($x+25),5).A -lt 10) 'expected transparency between antlers'
                 Assert-TideOverlay ($fur.A -gt 220 -and $fur.R -gt 220 -and $fur.G -gt 160 -and $fur.B -lt 130) 'expected yellow fawn'
             } finally { $dock.Dispose() }
@@ -226,7 +286,7 @@ function Assert-TideCollapsedDock($Form,[int]$Page,$Corner,[single]$Scale) {
     $g = [Drawing.Graphics]::FromImage($frame)
     try {
         $previewType.GetMethod('Draw',$instance).Invoke($Form,@($g,$frame.Size,$Page,$false))
-        $fur = $frame.GetPixel(($Corner.X + [int](25*$Scale)),(54 + $Corner.Y + [int](30*$Scale)))
+        $fur = $frame.GetPixel(($Corner.X + [int](20*$Scale)),(54 + $Corner.Y + [int](21*$Scale)))
         Assert-TideOverlay ($fur.R -gt 220 -and $fur.G -gt 160 -and $fur.B -lt 130) "missing yellow fawn in collapsed preview $Page"
     } finally { $g.Dispose(); $frame.Dispose() }
 }
@@ -241,17 +301,31 @@ function Test-TidePreview([string]$Mode,[bool]$Cards) {
         $corner = $cornerFor.Invoke($null,@($size,$scale,$options.dockLeft))
         $lobby = $Mode -eq 'lobby'
         $page = $previewType.GetField('page',$instance)
-        $open = $previewType.GetField('open',$instance)
+        $open = $previewType.GetProperty('open',$instance)
         $confirmed = $previewType.GetField('lobbyConfirmed',$instance)
         $initialPage = if ($lobby) { 0 } else { 1 }
         Assert-TideOverlay ($page.GetValue($form) -eq $initialPage) "initial page $Mode"
         if ($lobby) {
             Assert-TideOverlay (!$confirmed.GetValue($form) -and !$open.GetValue($form)) 'lobby starts collapsed without a champion'
         }
-        Assert-TideCollapsedDock $form $initialPage $corner $scale
         Send-TidePreviewMouse $form OnMouseMove ($corner.X+12) ($corner.Y+12) None
-        Assert-TideOverlay ($open.GetValue($form)) "hover opens $Mode"
+        Assert-TideCollapsedDock $form $initialPage $corner $scale
+        $dy=0
+        if (!$lobby -and $options.clickToExpand) {
+            $dy=$offsetFor.Invoke($null,@($scale))
+            Assert-TideOverlay (!$open.GetValue($form)) 'in-game hover must not open the panel'
+            Send-TidePreviewMouse $form OnMouseDown ($corner.X+12) ($corner.Y+12) Right
+            Assert-TideOverlay (!$open.GetValue($form)) 'right click must not open the panel'
+            Send-TidePreviewMouse $form OnMouseDown ($corner.X+12) ($corner.Y+12) Left
+            Assert-TideOverlay $open.GetValue($form) 'left click opens panel'
+            Send-TidePreviewMouse $form OnMouseDown ($corner.X+12) ($corner.Y+12) Left
+            Send-TidePreviewMouse $form OnMouseMove ($corner.X+12) ($corner.Y+12) None
+            Assert-TideOverlay (!$open.GetValue($form)) 'second click closes and hover does not reopen'
+            Send-TidePreviewMouse $form OnMouseDown ($corner.X+12) ($corner.Y+12) Left
+        }
+        Assert-TideOverlay ($open.GetValue($form)) "open $Mode with click mode $($options.clickToExpand)"
         $button = $buttonFor.Invoke($null,@($size,$scale,$lobby,$lobby,$options.dockLeft))
+        $button.Offset(0,$dy)
         $x = $button.X + [int]($button.Width/2)
         $y = $button.Y + [int]($button.Height/2)
         Send-TidePreviewMouse $form OnMouseMove $x $y None
@@ -270,6 +344,7 @@ function Test-TidePreview([string]$Mode,[bool]$Cards) {
         Assert-TideOverlay (!$form.Visible) 'preview must remain hidden'
         if (!$lobby -and !$Cards) {
             $main = $mainFor.Invoke($null,@($size,$scale,$false,$options.dockLeft))
+            $main.Offset(0,$dy)
             Send-TidePreviewMouse $form OnMouseDown ($main.X+5) ($main.Y+5) Right
             Assert-TideOverlay (!$form.IsDisposed) 'main button ignores right click'
             Send-TidePreviewMouse $form OnMouseDown ($main.X+5) ($main.Y+5) Left
@@ -284,6 +359,9 @@ foreach ($cards in @($false,$true)) {
         $options.dockLeft=$left
         Test-TidePreview lobby $cards
         Test-TidePreview panel $cards
+        $options.clickToExpand=$false
+        Test-TidePreview panel $cards
+        $options.clickToExpand=$true
     }
 }
 
@@ -344,8 +422,11 @@ try {
     Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq '1001,,') 'only the stable card remains during a reroll'
     $track.Invoke($layer,(,$final))
     Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq '1001,,') 'new cards still need two observations'
+    $group=$layerType.GetField('groupPending',$instance)
+    Assert-TideOverlay ($group.GetValue($layer)) 'two replacement columns must not display a mixed offer'
     $track.Invoke($layer,(,$final))
     Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq '1001,2005,2115') 'two rerolls keep the left badge'
+    Assert-TideOverlay (!$group.GetValue($layer)) 'confirmed complete group is ready to display'
     $track.Invoke($layer,(,[string[]]@()))
     $track.Invoke($layer,(,[string[]]@()))
     Assert-TideOverlay ($visible.GetValue($layer).Length -eq 0) 'closed offers clear all badges'
@@ -354,6 +435,104 @@ try {
     $accept=$layerType.GetMethod('AcceptOffer',$instance)
     $due=$layerType.GetField('nextScan',$instance)
     $bonus=[string[]]@('3085','1105','1386')
+    $fresh=$layerType.GetField('freshOfferSlots',$instance)
+    $surface=$layerType.GetField('cardSurface',$instance)
+    function Get-TideRerollOrder([string]$Remaining,[string]$Prefix='') {
+        if (!$Remaining.Length) { return $Prefix }
+        for ($i=0;$i -lt $Remaining.Length;$i++) {
+            Get-TideRerollOrder $Remaining.Remove($i,1) ($Prefix+$Remaining[$i])
+        }
+    }
+    $clearOffer=$layerType.GetMethod('ClearOffer',$instance)
+    $sequences=0
+    foreach ($layout in '012','0123') {
+        $last=$layout.Length-1
+        foreach ($order in (Get-TideRerollOrder $layout)) {
+            foreach ($fullRead in $false,$true) {
+                $clearOffer.Invoke($layer,$null)
+                $fresh.SetValue($layer,-1)
+                $seen=[string[]](@('1001','3132','3081','1058')[0..$last])
+                $track.Invoke($layer,(,$seen))
+                $track.Invoke($layer,(,$seen))
+                $previous=-1
+                foreach ($column in $order.ToCharArray()) {
+                    $index=[int][string]$column
+                    $seen[$index]=[string](2100+$index)
+                    $mask=1 -shl $index
+                    if ($previous -ge 0) { $mask=$mask -bor (1 -shl $previous) }
+                    if ($fullRead) { $mask=-1 }
+                    $fresh.SetValue($layer,$mask)
+                    $track.Invoke($layer,(,$seen))
+                    $expected=$seen.Clone()
+                    $expected[$index]=''
+                    Assert-TideOverlay (!$group.GetValue($layer) -and
+                        ($visible.GetValue($layer) -join ',') -eq ($expected -join ',')) "separate rerolls should only hide the new slot ($order, $index)"
+                    $previous=$index
+                }
+                $fresh.SetValue($layer,-1)
+                $track.Invoke($layer,(,$seen))
+                Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq ($seen -join ',')) "final confirmation after rerolls ($order)"
+                $sequences++
+            }
+        }
+    }
+    $clearOffer.Invoke($layer,$null)
+    Write-Output "PASS $sequences overlapping three- and four-card reroll sequences"
+    $liveDock=$layerType.GetField('dock',$instance).GetValue($layer)
+    $liveClock=$layerType.GetField('clock',$instance).GetValue($layer)
+    $dockStart.Invoke($liveDock,@($liveClock.ElapsedMilliseconds))
+    $options.cards=$true
+    $options.pinDock=$false
+    $options.clickToExpand=$true
+    $fresh.SetValue($layer,7)
+    $accept.Invoke($layer,(,$bonus))
+    $fresh.SetValue($layer,0)
+    $accept.Invoke($layer,(,$bonus))
+    Assert-TideOverlay (!($visible.GetValue($layer) -join '')) 'cached titles cannot confirm the group'
+    foreach($slot in 1,2,4){
+        $fresh.SetValue($layer,[int]$slot)
+        $accept.Invoke($layer,(,$bonus))
+    }
+    Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq '3085,1105,1386') 'independent observation confirms its own slot'
+    $surface.SetValue($layer,$true)
+    $accept.Invoke($layer,(,[string[]]@()))
+    Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq '3085,1105,1386') 'one OCR miss on a visible offer keeps stable labels'
+    $accept.Invoke($layer,(,[string[]]@()))
+    Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq '3085,1105,1386' -and $due.GetValue($layer) -eq 0) 'two brief OCR misses schedule a last fresh read'
+    $accept.Invoke($layer,(,$bonus))
+    Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq '3085,1105,1386') 'recovery on a third read keeps the same labels'
+    for($i=0;$i -lt 3;$i++){ $accept.Invoke($layer,(,[string[]]@())) }
+    Assert-TideOverlay ($visible.GetValue($layer).Length -eq 0) 'a persistently unreadable offer clears stale badges'
+    $fresh.SetValue($layer,7)
+    $accept.Invoke($layer,(,$bonus))
+    $accept.Invoke($layer,(,$bonus))
+    Assert-TideOverlay (($visible.GetValue($layer) -join ',') -eq '3085,1105,1386') 'reopened offer can be confirmed'
+    $surface.SetValue($layer,$false)
+    $accept.Invoke($layer,(,[string[]]@()))
+    Assert-TideOverlay ($visible.GetValue($layer).Length -eq 0) 'collapsed card surface clears labels immediately'
+    $afterPin=[long]($liveClock.ElapsedMilliseconds+1000)
+    Assert-TideOverlay (!$dockShown.Invoke($liveDock,@($afterPin,$false,$options,$false))) 'live scan releases the initial dock after a named offer'
+    $surface.SetValue($layer,$true)
+    $accept.Invoke($layer,(,[string[]]@()))
+    Assert-TideOverlay ($dockShown.Invoke($liveDock,@($afterPin,$false,$options,$false)) -and !$dockOpen.GetValue($liveDock)) 'a later card surface only reveals the live icon'
+    $surface.SetValue($layer,$false)
+    $accept.Invoke($layer,(,[string[]]@()))
+    Assert-TideOverlay (!$dockShown.Invoke($liveDock,@($afterPin,$false,$options,$false))) 'dismissing a later offer hides the live icon again'
+    Write-Output 'PASS live scan to dock visibility without automatic expansion'
+    $fresh.SetValue($layer,-1)
+    $mask=$layerType.GetMethod('ApplyCaptureMask',$static)
+    $masked=[Drawing.Bitmap]::new(32,32)
+    try {
+        $graphics=[Drawing.Graphics]::FromImage($masked)
+        try { $graphics.Clear([Drawing.Color]::White) }
+        finally { $graphics.Dispose() }
+        $bounds=[Drawing.Rectangle]::new(-10,10,32,32)
+        $drawn=[Drawing.Rectangle[]]@([Drawing.Rectangle]::new(-20,15,20,10),[Drawing.Rectangle]::new(100,100,10,10))
+        $mask.Invoke($null,@($masked,$bounds,$drawn))
+        Assert-TideOverlay ($masked.GetPixel(0,5).ToArgb() -eq [Drawing.Color]::Black.ToArgb()) 'mask clips overlapping overlay only'
+        Assert-TideOverlay ($masked.GetPixel(10,5).ToArgb() -eq [Drawing.Color]::White.ToArgb()) 'mask preserves neighboring screen pixels'
+    } finally { $masked.Dispose() }
+    Write-Output 'PASS distinct scan evidence, transient miss, immediate close and capture masking'
     foreach ($attempt in 1,2) {
         $due.SetValue($layer,[long]480)
         $accept.Invoke($layer,(,$bonus))
@@ -409,6 +588,31 @@ function Send-TideSession([string]$Champion,[int]$Revision,[int]$Game,[bool]$Loc
 }
 $null=[IO.Directory]::CreateDirectory($folder)
 try {
+    $appHomeField=$assembly.GetType('Tide.Program').GetField('AppHome',$static)
+    $savedAppHome=$appHomeField.GetValue($null)
+    $debugMarker=Join-Path $folder 'overlay-debug.txt'
+    $debugLog=Join-Path $folder 'overlay-debug.log'
+    try {
+        $appHomeField.SetValue($null,$folder)
+        $writeDiagnostic=$layerType.GetMethod('WriteDiagnostic',$instance)
+        $layer=$layerType.GetConstructors($instance)[0].Invoke(@($stats,$post))
+        try { $writeDiagnostic.Invoke($layer,@('offer',[Drawing.Size]::new(1280,720),[long]0,2,'no title',1)) }
+        finally { $layer.Dispose() }
+        Assert-TideOverlay (![IO.File]::Exists($debugLog)) 'diagnostics are opt-in'
+        [IO.File]::WriteAllText($debugMarker,'')
+        $layer=$layerType.GetConstructors($instance)[0].Invoke(@($stats,$post))
+        try {
+            $writeDiagnostic.Invoke($layer,@('offer',[Drawing.Size]::new(1280,720),[long]0,2,'no title',1))
+            $writeDiagnostic.Invoke($layer,@('offer',[Drawing.Size]::new(1280,720),[long]0,3,'second frame',1))
+        } finally { $layer.Dispose() }
+        $debugLines=[IO.File]::ReadAllLines($debugLog)
+        Assert-TideOverlay ($debugLines.Length -eq 1 -and $debugLines[0] -match 'size=1280x720 .*matched=2 .*no title') 'debug captures local stage and throttles repeated frames'
+    } finally {
+        $appHomeField.SetValue($null,$savedAppHome)
+        [IO.File]::Delete($debugMarker)
+        [IO.File]::Delete($debugLog)
+    }
+    Write-Output 'PASS opt-in, rate-limited local overlay diagnostics'
     $session=$sessionCtor.Invoke(@($folder,$handle,123,[long]456))
     $layer=$layerType.GetConstructors($instance)[0].Invoke(@($stats,$post))
     try {

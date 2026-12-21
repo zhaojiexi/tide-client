@@ -120,6 +120,10 @@ namespace Tide
             var signal=new float[Grid*Grid];
             int step=Math.Max(1,(int)Math.Round(h*.004));
             int y0=(int)Math.Round(h*.30)-CardReader.IconBand(size).Top;
+            // Title fitting tolerates an offset of 0.8% of screen height
+            // before moving the row. Cover that width for template matches
+            // without lowering the score or accepting a neighboring card.
+            int reach=template?2:1;
             // Card rows are centered by window height. Search only above the
             // OCR titles. Unknown layouts, covered icons and weak matches do
             // not overrule exact text.
@@ -127,7 +131,7 @@ namespace Tide
             // window height). Keep the same bounds for outer four-card slots.
             for(int k=0;k<12;k++){
                 int side=(int)Math.Round(h*(.060+.008*k));
-                for(int dy=-11;dy<=10;dy++)for(int dx=-1;dx<=1;dx++){
+                for(int dy=-11;dy<=10;dy++)for(int dx=-reach;dx<=reach;dx++){
                     if(!area.Extract(half+dx*step-side/2,y0+dy*step-side/2,side,signal))continue;
                     for(int i=0;i<glyphs.Count;i++){
                         float value=Similarity(glyphs[i],signal);
@@ -166,13 +170,13 @@ namespace Tide
         }
 
         internal string[] Verify(Bitmap strip,Size size,string[] titles,int approximate,Dictionary<string,string> rivals=null,
-                                 int templates=0,Func<int,bool> confirmTitle=null)
+                                 int templates=0,Func<int,bool> confirmTitle=null,int slotMask=-1,Point[] centers=null)
         {
             var slots=(string[])titles.Clone();
             int left=CardReader.IconBand(size).Left;
-            Point[] anchors=CardReader.Anchors(size,slots.Length);
+            Point[] anchors=centers ?? CardReader.Anchors(size,slots.Length);
             for(int i=0;i<slots.Length;i++){
-                if(String.IsNullOrEmpty(slots[i]))continue;
+                if((slotMask&(1<<i))==0 || String.IsNullOrEmpty(slots[i]))continue;
                 string rival=null;
                 if(rivals!=null)rivals.TryGetValue(slots[i],out rival);
                 bool sharedConflict;
