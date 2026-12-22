@@ -29,6 +29,10 @@ namespace Tide
         public bool manual { get; set; }
         public int sessionRevision { get; set; }
         public int gameRevision { get; set; }
+        public int heroRevision { get; set; }
+
+        // Preview choices must never change the live session's hero or lock.
+        internal OverlayOptions ForPreview() { return (OverlayOptions)MemberwiseClone(); }
     }
 
     // A snapshot is read once, away from the UI thread, and reused for all labels.
@@ -246,9 +250,11 @@ namespace Tide
         internal static readonly Color Gold = Color.FromArgb(243,205,120), Mint = Color.FromArgb(112,235,207),
             White = Color.FromArgb(240,244,249), Gray = Color.FromArgb(172,188,209), Dim = Color.FromArgb(133,153,178);
         private static readonly Color Border = Color.FromArgb(92,120,149);
-        internal const int Width = 362, Height = 657, WaitingWidth = 308, WaitingHeight = 96;
+        internal const int Width = 362, Height = 657, WaitingWidth = 308, WaitingHeight = 133;
         internal const int DestinyWidth=264;
-        internal const int GameToolsY=439, GameBaseHeight=GameToolsY+72;
+        internal const int ToolWidth=106, ToolHeight=27, SearchHeight=33, SearchInset=14;
+        private const int SearchSpace=SearchHeight+3;
+        internal const int GameToolsY=439+SearchSpace, GameBaseHeight=GameToolsY+72;
         private int DestinyHeight(string hero) { return 35+27*Math.Max(1,Data.DestinyItems(hero).Length); }
         internal int PanelHeight(string hero,OverlayOptions opt,bool lobby)
         {
@@ -343,23 +349,44 @@ namespace Tide
                 Box(g,37,37,10,10,5,Mint,Color.FromArgb(13,21,33));
             });
         }
-        internal static Bitmap RescanTile(float scale)
+        internal static int SearchWidth(bool waiting) { return (waiting ? WaitingWidth : Width)-2*SearchInset; }
+        internal static Bitmap SearchTile(float scale,bool waiting)
         {
-            return Tile(94,27,scale,g=>{
-                Box(g,1,1,92,25,6,Color.FromArgb(19,56,61),Color.FromArgb(54,127,124));
-                using(var pen=new Pen(Mint,1.5f)){
-                    g.DrawArc(pen,11,8,11,11,-30,300);
-                    g.DrawLines(pen,new[]{new Point(18,6),new Point(22,11),new Point(16,11)});
+            int w=SearchWidth(waiting);
+            return Tile(w,SearchHeight,scale,g=>{
+                Box(g,1,1,w-2,SearchHeight-2,6,Color.FromArgb(11,20,32),Color.FromArgb(65,85,108));
+                using(var pen=new Pen(Gray,1.5f)){
+                    g.DrawEllipse(pen,11,10,10,10);
+                    g.DrawLine(pen,20,19,24,23);
+                    g.DrawLines(pen,new[]{new Point(w-23,14),new Point(w-18,19),new Point(w-13,14)});
                 }
-                Text(g,"重新识别",25,0,62,27,13,Mint,true,1);
+                Text(g,"搜索英雄、称号或拼音首字母",31,0,w-65,SearchHeight,13,Gray);
             });
+        }
+        private static Bitmap ToolTile(float scale,string label,bool refresh,bool restore)
+        {
+            return Tile(ToolWidth,ToolHeight,scale,g=>{
+                Box(g,1,1,ToolWidth-2,ToolHeight-2,6,restore?Color.FromArgb(55,46,34):Color.FromArgb(19,56,61),
+                    restore?Color.FromArgb(145,119,73):Color.FromArgb(54,127,124));
+                if(refresh)using(var pen=new Pen(Mint,1.5f)){
+                    g.DrawArc(pen,8,8,11,11,-30,300);
+                    g.DrawLines(pen,new[]{new Point(15,6),new Point(20,11),new Point(14,11)});
+                }
+                int x=refresh?21:0;
+                Text(g,label,x,0,ToolWidth-x,ToolHeight,refresh?12:13,restore?Gold:Mint,true,1);
+            });
+        }
+        internal static Bitmap RescanTile(float scale,RescanAction action)
+        {
+            return ToolTile(scale,action==RescanAction.Hero?"重新识别英雄":"重新识别卡牌",true,false);
+        }
+        internal static Bitmap RestoreTile(float scale)
+        {
+            return ToolTile(scale,"恢复自动",false,true);
         }
         internal static Bitmap MainTile(float scale)
         {
-            return Tile(94,27,scale,g=>{
-                Box(g,1,1,92,25,6,Color.FromArgb(19,56,61),Color.FromArgb(54,127,124));
-                Text(g,"打开主界面",0,0,94,27,13,Mint,true,1);
-            });
+            return ToolTile(scale,"打开主界面",false,false);
         }
         internal Bitmap Bench(string hero,bool big,float scale)
         {
@@ -524,18 +551,27 @@ namespace Tide
             if(h==null) return Tile(WaitingWidth,WaitingHeight,scale,g=>{
                 Box(g,1,1,WaitingWidth-2,WaitingHeight-2,11,Color.FromArgb(242,14,22,33),Border);
                 Text(g,heroFeedback??"等待确认本局英雄",14,11,280,28,16,Gold,true);
-                if(lobby)Text(g,"选好英雄后点击右侧按钮",14,51,184,27,13,Gray);
+                if(lobby && !opt.manual)Text(g,"选好英雄后可重新识别",14,94,169,27,12,Gray);
             });
             int height=PanelHeight(hero,opt,lobby);
             return Tile(Width,height,scale,g=>{
                 int alpha=opt.opacity==0?146:opt.opacity==2?255:221;
                 Box(g,1,1,Width-2,height-2,12,Color.FromArgb(alpha,16,19,27),Color.FromArgb(160,119,136,160));
                 Icon(g,"heroes",hero,15,14,48,true);
+                if(opt.manual) {
+                    using(var pen=new Pen(Gold,1.5f)){
+                        g.DrawEllipse(pen,14,13,50,50);
+                        Box(g,46,44,19,19,9,Color.FromArgb(38,32,24),Gold);
+                        g.DrawArc(pen,52.5f,48,6,7,180,180);
+                        Box(g,51,51.5f,9,7,1.5f,Gold,Color.Transparent);
+                    }
+                }
                 Text(g,h["name"].ToString(),72,10,145,26,17,Gold,true);
                 Text(g,h["tier"]+"  ·  第 "+h["rank"]+"/"+Data.Heroes.Count,215,10,131,26,13,Gold,true,2);
                 Text(g,h["title"]+"  ·  出场 "+OverlayData.Pct(h["pick"]),72,34,198,23,12,Gray);
                 Text(g,OverlayData.Pct(h["win"]),264,33,83,25,16,Mint,true,2);
-                Line(g,73);
+                var content=g.Save();
+                g.TranslateTransform(0,SearchSpace);
                 Text(g,"召唤师技能",14,80,76,28,12,Gray,true);
                 var spells=OverlayData.Rows(h,"spells").OrderByDescending(t=>OverlayData.Count(t[2])).ToList();
                 var chosen=spells.Where(r=>r.Length>3 && OverlayData.Rate(r[3])>=.03 && OverlayData.Count(r[2])>=1000).Take(2).ToList();
@@ -576,13 +612,15 @@ namespace Tide
                     Text(g,OverlayData.Pct(skills[2]),197,399,65,27,13,Mint,true,1);
                     Text(g,OverlayData.Short(skills[3])+" 场",255,399,91,27,12,Gray,false,2);
                 }
+                g.Restore(content);
                 Line(g,GameToolsY-4);
-                if(lobby){
-                    Text(g,"本局英雄",14,GameToolsY,78,27,13,White,true);
-                    Text(g,heroFeedback??(opt.manual?"已手动锁定":"换英雄后可重新识别"),94,GameToolsY,157,27,12,Gray);
-                } else {
-                    Text(g,heroFeedback??(opt.cards?"选牌胜率":"选牌标注已关"),
-                         14,GameToolsY,opt.cards?134:234,27,13,opt.cards?White:Dim,true);
+                if(lobby) {
+                    if(opt.manual) Text(g,"已锁定 · "+h["name"],128,GameToolsY,220,27,13,Gold,true);
+                    else Text(g,heroFeedback??"自动识别",14,GameToolsY,220,27,13,White,true);
+                } else if(!opt.cards) {
+                    Text(g,heroFeedback??"选牌标注已关",opt.manual?128:14,GameToolsY,opt.manual?110:220,27,13,Dim,true);
+                } else if(!opt.manual) {
+                    Text(g,heroFeedback??"选牌胜率",14,GameToolsY,110,27,13,White,true);
                 }
                 Line(g,height-40);
                 Text(g,Data.Patch+"  ·  "+Data.Day+"  ·  "+OverlayData.Short(Data.Games)+" 局",14,height-35,235,26,11,Gray);

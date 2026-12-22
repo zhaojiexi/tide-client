@@ -30,7 +30,7 @@ const overlay = {
   dockLeft:localStorage.getItem(dockPreferences.dockLeft)==='true',
   clickToExpand:localStorage.getItem(dockPreferences.clickToExpand)!=='false',
   pinDock:localStorage.getItem(dockPreferences.pinDock)==='true',
-  bench:true, panel:true, cards:true, opacity:1, manual:false
+  bench:true, panel:true, cards:true, opacity:1, manual:false, heroRevision:0
 };
 let overlayStatus = overlay.enabled?'等待英雄联盟窗口进入前台':'实战识别已关闭';
 let inSession = false;
@@ -541,6 +541,7 @@ function displayOverlayStatus() {
   if (indicator) indicator.hidden = !overlay.enabled;
 }
 function receiveOverlay(info) {
+  if (Number.isInteger(info.heroRevision) && info.heroRevision<overlay.heroRevision) return;
   if (!overlay.enabled && !info.reset) return;
   inSession=info.inSession===true;
   if (!inSession) showPendingUpdate();
@@ -549,12 +550,18 @@ function receiveOverlay(info) {
     displayOverlayStatus();
   }
   if (!data || info.preview===true) return;
+  // Native search can replace a previous lock, even for the same champion.
+  const fromPanel=Number.isInteger(info.heroRevision) && info.heroRevision>overlay.heroRevision;
+  if (fromPanel) {
+    overlay.heroRevision=info.heroRevision;
+    overlay.manual=!!info.lockedHero && Object.hasOwn(data.heroes,info.lockedHero);
+  }
   if (info.reset===true) overlay.manual=false;
-  if (overlay.manual && info.hero) return;
-  const next = String(info.hero || '');
+  if (!fromPanel && overlay.manual && info.hero) return;
+  const next = String((fromPanel && overlay.manual ? info.lockedHero : info.hero) || '');
   const changed = next!==state.hero && Object.hasOwn(data.heroes,next);
-  if (!changed && info.reset!==true) return;
-  resetSession(inSession && !info.reset);
+  if (!changed && info.reset!==true && !fromPanel) return;
+  if (changed || info.reset===true) resetSession((inSession || fromPanel) && !info.reset);
   if (changed) {
     state.hero = next;
     state.buildStyle = '';
@@ -587,7 +594,7 @@ function showOverlay() {
     <div class="overlay-controls">
       <label class="overlay-toggle"><strong>实战识别</strong><small>下次启动沿用此设置</small>
         <input type="checkbox" role="switch" aria-label="实战识别" data-overlay="enabled" ${overlay.enabled?'checked':''} ${bridge?'':'disabled'}></label>
-      <p>点「重新识别」可重读英雄或候选卡。仅识别前台游戏局部画面，不保存截图。</p>
+      <p>小窗可搜索并锁定英雄，点「恢复自动」解除锁定。刷新卡牌不会解锁。仅识别前台游戏局部画面，不保存截图。</p>
       <div class="overlay-options">${options.map(([key,label])=>
         `<label class="checkline"><input type="checkbox" data-overlay="${key}" ${overlay[key]?'checked':''}>${label}</label>`).join('')}</div>
       <p id="dock-hint" aria-live="polite"></p>

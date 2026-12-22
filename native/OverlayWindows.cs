@@ -60,7 +60,7 @@ namespace Tide
         }
     }
 
-    // Only the small buttons accept clicks. Hover and rescan keep game focus.
+    // Only the explicit controls accept clicks. Hover and rescan keep game focus.
     internal sealed class OverlayButton : PassiveLabel
     {
         internal OverlayButton()
@@ -133,18 +133,33 @@ namespace Tide
         }
         internal static Rectangle RescanAt(Size size,float scale,bool waiting,bool lobby,bool left)
         {
-            if(waiting)return ButtonAt(size,scale,true,200,52,left);
-            return ButtonAt(size,scale,false,lobby?254:154,OverlayArt.GameToolsY,left);
+            if(lobby)return MainAt(size,scale,waiting,left);
+            return ButtonAt(size,scale,waiting,waiting?14:(OverlayArt.Width-OverlayArt.ToolWidth)/2,left);
         }
         internal static Rectangle MainAt(Size size,float scale,bool waiting,bool left)
         {
-            return ButtonAt(size,scale,waiting,waiting?14:254,waiting?52:OverlayArt.GameToolsY,left);
+            int width=waiting?OverlayArt.WaitingWidth:OverlayArt.Width;
+            return ButtonAt(size,scale,waiting,width-14-OverlayArt.ToolWidth,left);
         }
-        private static Rectangle ButtonAt(Size size,float scale,bool waiting,int x,int y,bool left)
+        internal static Rectangle RestoreAt(Size size,float scale,bool waiting,bool left)
+        {
+            return ButtonAt(size,scale,waiting,14,left);
+        }
+        internal static Rectangle SearchAt(Size size,float scale,bool waiting,bool left)
+        {
+            return ControlAt(size,scale,waiting,left,OverlayArt.SearchInset,waiting?52:71,
+                OverlayArt.SearchWidth(waiting),OverlayArt.SearchHeight);
+        }
+        private static Rectangle ButtonAt(Size size,float scale,bool waiting,int x,bool left)
+        {
+            return ControlAt(size,scale,waiting,left,x,waiting?94:OverlayArt.GameToolsY,
+                OverlayArt.ToolWidth,OverlayArt.ToolHeight);
+        }
+        private static Rectangle ControlAt(Size size,float scale,bool waiting,bool left,int x,int y,int width,int height)
         {
             var p=PanelAt(size,scale,(int)Math.Ceiling((waiting?OverlayArt.WaitingWidth:OverlayArt.Width)*scale),left);
             p.Offset((int)Math.Round(x*scale),(int)Math.Round(y*scale));
-            return new Rectangle(p,new Size((int)Math.Ceiling(94*scale),(int)Math.Ceiling(27*scale)));
+            return new Rectangle(p,new Size((int)Math.Ceiling(width*scale),(int)Math.Ceiling(height*scale)));
         }
         internal static Point AtSlot(Rectangle r, Size size, Size tile, bool cards)
         {
@@ -166,7 +181,9 @@ namespace Tide
     {
         private readonly OverlayArt art;
         private readonly OverlayOptions opt;
-        private readonly string hero;
+        private readonly string sampleHero;
+        private string hero;
+        private HeroPicker picker;
         private readonly Bitmap scene;
         private int page;
         private bool lobbyConfirmed,dockVisible;
@@ -178,24 +195,17 @@ namespace Tide
         private bool open { get { return dock.Expanded; } }
         private readonly string[] modes={"选人界面","局内小窗","三选一"};
         private readonly string[] team={"86","41","111","54","166"};
-        private readonly string[] bench, cards;
+        private string[] bench, cards;
         private readonly Timer interaction = new Timer { Interval=100 };
         private readonly Timer feedback = new Timer { Interval=1800 };
         private static readonly Color White=OverlayArt.White,Gray=OverlayArt.Gray,Mint=OverlayArt.Mint,Gold=OverlayArt.Gold;
         internal OverlayPreview(OverlayData data,OverlayOptions config,string mode)
         {
-            art=new OverlayArt(data); opt=config;
+            art=new OverlayArt(data); opt=config.ForPreview();
             // A preview can be opened even when the live panel is switched off.
             demoDock=new OverlayOptions {panel=true,pinDock=config.pinDock};
-            hero=data.Hero(config.hero)!=null?config.hero:"157";
-            bench=new[]{"157","222","4","99","64","114","22","103","81","67","18"}
-                .Where(id=>id!=hero && data.Hero(id)!=null).Take(10).ToArray();
-            var chosen=(config.candidates??new string[0]).Where(id=>((Dictionary<string,object>)data.Hero(hero)["augments"]).ContainsKey(id));
-            var sample=data.Popular(hero,config.stage).Take(9).Where((v,i)=>i==0 || i==3 || i==7).ToList();
-            if(!chosen.Any() && sample.Count>=2 && data.DestinyItems(hero).Length>0)
-                sample[1]=OverlayData.Destiny;
-            cards=chosen.Concat(sample)
-                .Concat(data.Popular(hero,config.stage)).Distinct().Take(3).ToArray();
+            sampleHero=data.Hero(config.hero)!=null?config.hero:"157";
+            SetPreviewHero(sampleHero,opt.manual);
             scene=new Bitmap(Path.Combine(Program.SiteDirectory,"assets","sky.png"));
             Text="潮汐海斗  ·  浮窗预览"; Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             AutoScaleMode=AutoScaleMode.None;
@@ -210,9 +220,28 @@ namespace Tide
             SelectPage(mode=="lobby"?0:mode=="panel"?1:2);
             ResizeRedraw=true;KeyPreview=true;
         }
+        private void SetPreviewHero(string id,bool manual)
+        {
+            var data=art.Data;
+            hero=opt.hero=id;
+            opt.manual=manual;
+            lobbyConfirmed=true;
+            bench=new[]{"157","222","4","99","64","114","22","103","81","67","18"}
+                .Where(key=>key!=hero && data.Hero(key)!=null).Take(10).ToArray();
+            var available=(Dictionary<string,object>)data.Hero(hero)["augments"];
+            var chosen=(opt.candidates??new string[0]).Where(key=>available.ContainsKey(key));
+            var popular=data.Popular(hero,opt.stage).ToList();
+            var sample=popular.Where((v,i)=>i==0 || i==3 || i==7).ToList();
+            if(!chosen.Any() && sample.Count>=2 && data.DestinyItems(hero).Length>0)
+                sample[1]=OverlayData.Destiny;
+            cards=chosen.Concat(sample).Concat(popular).Distinct().Take(3).ToArray();
+        }
         protected override void Dispose(bool disposing)
         {
-            if(disposing){interaction.Dispose();feedback.Dispose();scene.Dispose();art.Dispose();}
+            if(disposing){
+                if(picker!=null)picker.Dispose();
+                interaction.Dispose();feedback.Dispose();scene.Dispose();art.Dispose();
+            }
             base.Dispose(disposing);
         }
         protected override void OnKeyDown(KeyEventArgs e) { if(e.KeyCode==Keys.Escape)Close();else base.OnKeyDown(e); }
@@ -241,6 +270,7 @@ namespace Tide
         }
         private void UpdatePointer(Point at)
         {
+            if(picker!=null)return;
             pointer=at;
             var size=new Size(ClientSize.Width,ClientSize.Height-54);
             bool lobby=page==0;
@@ -255,7 +285,8 @@ namespace Tide
             dockVisible=dock.Visible(now,lobby,demoDock,page==2 || now<hintUntil);
             interaction.Enabled=open || (page==1 && dockVisible && !opt.pinDock);
             bool toggle=!lobby && opt.clickToExpand && icon.Contains(p);
-            Cursor=toggle || OverRescan(at) || OverMain(at)?Cursors.Hand:Cursors.Default;
+            Cursor=toggle || OverRescan(at) || OverMain(at) || OverPickerControl(at,false) ||
+                OverPickerControl(at,true)?Cursors.Hand:Cursors.Default;
             if(wasOpen!=open || wasVisible!=dockVisible)Invalidate();
         }
         private bool OverMain(Point at)
@@ -272,11 +303,48 @@ namespace Tide
             float scale=PreviewScale(area,PreviewHeight,page==0);
             return LabelLayout.RescanAt(area,scale,Waiting,page==0,opt.dockLeft).Contains(at.X,at.Y-54-DetailY(page,scale));
         }
+        private Rectangle PickerControl(bool restore,out float scale)
+        {
+            var area=new Size(ClientSize.Width,ClientSize.Height-54);
+            scale=PreviewScale(area,PreviewHeight,page==0);
+            var rect=restore?LabelLayout.RestoreAt(area,scale,Waiting,opt.dockLeft):
+                LabelLayout.SearchAt(area,scale,Waiting,opt.dockLeft);
+            rect.Offset(0,54+DetailY(page,scale));
+            return rect;
+        }
+        private bool OverPickerControl(Point at,bool restore)
+        {
+            float scale;
+            return open && (!restore || opt.manual) && PickerControl(restore,out scale).Contains(at);
+        }
+        private void OpenPicker()
+        {
+            if(picker!=null)return;
+            float scale;
+            var anchor=RectangleToScreen(PickerControl(false,out scale));
+            var form=new HeroPicker(art,anchor,scale,Waiting?null:hero);
+            picker=form;
+            interaction.Stop();
+            feedback.Stop();
+            form.FormClosed+=delegate {
+                picker=null;
+                if(IsDisposed || Disposing)return;
+                if(art.Data.Hero(form.SelectedHero)!=null)SetPreviewHero(form.SelectedHero,true);
+                UpdatePointer(PointToClient(Cursor.Position));
+                Invalidate();
+            };
+            form.Show(this);
+        }
         protected override void OnMouseDown(MouseEventArgs e)
         {
             if(e.Button!=MouseButtons.Left){base.OnMouseDown(e);return;}
             if (e.Y<52 && e.X>=168 && e.X<468) {
                 SelectPage((e.X-168)/100);
+            } else if(OverPickerControl(e.Location,false)) {
+                OpenPicker();
+            } else if(OverPickerControl(e.Location,true)) {
+                SetPreviewHero(sampleHero,false);
+                Invalidate();
             } else if(OverMain(e.Location)) {
                 Close();
                 return;
@@ -375,8 +443,8 @@ namespace Tide
                     Label(g,art.Data.Hero(id)["name"].ToString(),slot.X-gap*.13f,slot.Bottom+gap*.42f,edge+gap*.26f,28,13,Gray,false,1);
                 }
                 Label(g,lobbyConfirmed?"已确认 · "+art.Data.Hero(hero)["name"]:"队伍和备战席胜率",left,h*.66f,room,44,25,White,true,1);
-                string hint=expanded?(lobbyConfirmed?"移开鼠标收起小窗":"点击「重新识别」模拟选中英雄"):
-                    "悬停"+corner+"的奶糖鹿"+(lobbyConfirmed?"查看出装和加点":"，点击「重新识别」模拟选中英雄");
+                string hint=expanded?(lobbyConfirmed?"移开鼠标收起小窗":"搜索英雄或点击「重新识别英雄」"):
+                    "悬停"+corner+"的奶糖鹿"+(lobbyConfirmed?"查看出装和加点":"，展开后可搜索英雄");
                 Label(g,hint,left,h*.66f+53,room,30,14,Gray,false,1);
             }
             if(mode==1){
@@ -387,7 +455,7 @@ namespace Tide
                 Label(g,art.Data.Hero(hero)["name"].ToString(),0,h*.29f+96,tw,42,26,White,true,1);
                 string hint=expanded ? (opt.clickToExpand?"再次点击小鹿收起，或移开鼠标 2 秒":"移开鼠标 2 秒后收起小窗")
                     : opt.clickToExpand?"移到"+corner+"，点击小鹿展开小窗":"悬停在"+corner+"的小鹿上展开小窗";
-                string sub=expanded && opt.cards?"点击「重新识别」预览选牌标注":
+                string sub=expanded && opt.cards?"点击「重新识别卡牌」预览选牌标注":
                     opt.pinDock?"小鹿在对局中始终显示":"首轮选牌结束后小鹿会隐藏，鼠标靠近时显示";
                 Label(g,hint,0,h*.29f+155,tw,28,16,White,false,1);
                 Label(g,sub,0,h*.29f+191,tw,24,13,Gray,false,1);
@@ -427,8 +495,13 @@ namespace Tide
             if(expanded)
                 using(var tile=art.Panel(showHero,opt,s,mode==0,message))
                     g.DrawImageUnscaled(tile,panel.Location);
-            if(expanded && LabelLayout.ActionFor(mode==0,waiting,opt)!=RescanAction.None)
-                using(var button=OverlayArt.RescanTile(s))g.DrawImageUnscaled(button,LabelLayout.RescanAt(size,s,waiting,mode==0,opt.dockLeft).Location);
+            if(expanded)
+                using(var button=OverlayArt.SearchTile(s,waiting))g.DrawImageUnscaled(button,LabelLayout.SearchAt(size,s,waiting,opt.dockLeft).Location);
+            if(expanded && opt.manual)
+                using(var button=OverlayArt.RestoreTile(s))g.DrawImageUnscaled(button,LabelLayout.RestoreAt(size,s,waiting,opt.dockLeft).Location);
+            var action=LabelLayout.ActionFor(mode==0,waiting,opt);
+            if(expanded && action!=RescanAction.None)
+                using(var button=OverlayArt.RescanTile(s,action))g.DrawImageUnscaled(button,LabelLayout.RescanAt(size,s,waiting,mode==0,opt.dockLeft).Location);
             if(expanded && mode!=0)
                 using(var button=OverlayArt.MainTile(s))g.DrawImageUnscaled(button,LabelLayout.MainAt(size,s,waiting,opt.dockLeft).Location);
             g.Restore(saved);

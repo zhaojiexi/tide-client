@@ -28,6 +28,11 @@ $scaleFor = $layout.GetMethod('Scale',$static)
 $cornerFor = $layout.GetMethod('Corner',$static)
 $buttonFor = $layout.GetMethod('RescanAt',$static)
 $mainFor = $layout.GetMethod('MainAt',$static)
+$searchFor = $layout.GetMethod('SearchAt',$static)
+$restoreFor = $layout.GetMethod('RestoreAt',$static)
+$artType = $assembly.GetType('Tide.OverlayArt')
+$fullHeight = $artType.GetField('GameBaseHeight',$static).GetRawConstantValue()
+$waitHeight = $artType.GetField('WaitingHeight',$static).GetRawConstantValue()
 $boundsFor = $layout.GetMethod('PanelBounds',$static)
 $actionFor = $layout.GetMethod('ActionFor',$static)
 $offsetFor = $layout.GetMethod('DetailOffset',$static)
@@ -56,7 +61,7 @@ function Test-TideDockVisible([long]$Time) {
 }
 function Move-TideDockPointer([long]$Time,[int]$X,[int]$Y) {
     $dockMove.Invoke($state,@($Time,$false,$true,[Drawing.Point]::new($X,$Y),
-        [Drawing.Rectangle]::new(100,100,50,50),[Drawing.Rectangle]::new(100,154,362,511),[single]1))
+        [Drawing.Rectangle]::new(100,100,50,50),[Drawing.Rectangle]::new(100,154,362,$fullHeight),[single]1))
 }
 $dockStart.Invoke($state,@([long]0))
 Assert-TideOverlay (Test-TideDockVisible 1) 'icon visible at match start'
@@ -105,6 +110,8 @@ foreach ($cards in @($false,$true)) {
     $options.manual = $true
     $locked = $actionFor.Invoke($null,@($true,$false,$options))
     Assert-TideOverlay ($locked.ToString() -eq 'None') 'manual lobby lock prevents hero rescan'
+    $gameAction = $actionFor.Invoke($null,@($false,$false,$options))
+    Assert-TideOverlay (($gameAction.ToString() -eq 'Cards') -eq $cards) 'manual game lock must not suppress card rescanning'
     $options.manual = $false
 }
 Write-Output 'PASS hero and card actions are independent'
@@ -126,11 +133,17 @@ foreach ($size in @([Drawing.Size]::new(720,480),[Drawing.Size]::new(1280,720),
             $hot = [Drawing.Rectangle]::new($corner,[Drawing.Size]::new($side,$side))
             Assert-TideOverlay (!$hot.IntersectsWith($button)) 'hovering the dock must not put the button under the pointer'
             Assert-TideOverlay (!$hot.IntersectsWith($main) -and !$button.IntersectsWith($main)) "main button overlaps another control at $size waiting=$waiting"
-            $bodyHeight=if($waiting){96}else{511}
+            $bodyHeight=if($waiting){$waitHeight}else{$fullHeight}
+            $search = $searchFor.Invoke($null,@($size,$scale,$waiting,$dockLeft))
+            $restore = $restoreFor.Invoke($null,@($size,$scale,$waiting,$dockLeft))
             $panel = $boundsFor.Invoke($null,@($size,$scale,$waiting,$bodyHeight,$dockLeft))
+            Assert-TideOverlay ($panel.Contains($search) -and !$search.IntersectsWith($hot) -and
+                $search.Bottom -lt $button.Top -and $search.Bottom -lt $main.Top) "search field touches another control at $size"
+            Assert-TideOverlay ($panel.Contains($restore) -and $restore.Right -lt $main.Left) "restore button outside panel at $size"
             $lobbyPanel = $boundsFor.Invoke($null,@($size,$scale,$waiting,$bodyHeight,$dockLeft))
             Assert-TideOverlay ($screen.Contains($lobbyPanel) -and $lobbyPanel.Contains($lobbyButton)) "lobby control off screen at $size"
             if (!$waiting) {
+                Assert-TideOverlay ($restore.Right -lt $button.Left -and $restore.Top -eq $button.Top) "restore overlaps card refresh at $size"
                 Assert-TideOverlay ($button.Top -eq $main.Top -and $button.Right -lt $main.Left) "game actions must share one row at $size"
                 Assert-TideOverlay ($lobbyButton.Equals($main)) "lobby rescan must align with the game action row at $size"
             }
@@ -139,6 +152,9 @@ foreach ($size in @([Drawing.Size]::new(720,480),[Drawing.Size]::new(1280,720),
             Assert-TideOverlay ($panel.Contains($main) -and $button.Size.Equals($main.Size)) "main button outside panel or wrong size at $size waiting=$waiting"
             $dy=$offsetFor.Invoke($null,@($scale))
             $panel.Offset(0,$dy)
+            $search.Offset(0,$dy)
+            $restore.Offset(0,$dy)
+            Assert-TideOverlay ($panel.Contains($search) -and $panel.Contains($restore)) "click mode clips search or restore at $size"
             $button.Offset(0,$dy)
             $main.Offset(0,$dy)
             Assert-TideOverlay ($screen.Contains($panel) -and !$panel.IntersectsWith($hot) -and $panel.Contains($main) -and $panel.Contains($button)) "click mode clips or overlaps at $size"
@@ -150,12 +166,33 @@ Write-Output 'PASS left and right waiting and full panel hit areas at five resol
 # Check every bundled hero, including missing rows and the 3-row limit.
 $destiny = $stats.GetType().GetMethod('DestinyItems',$instance)
 $heroes = $stats.GetType().GetField('Heroes',$instance).GetValue($stats)
-$artType = $assembly.GetType('Tide.OverlayArt')
 $art = $artType.GetConstructors($instance)[0].Invoke(@($stats))
 $panelScaleFor = $layout.GetMethod('PanelScale',$static)
 $heightFor = $artType.GetMethod('PanelHeight',$instance)
 $maxHeight = 0
 try {
+    $pickerType = $assembly.GetType('Tide.HeroPicker',$true)
+    $find = $pickerType.GetMethod('Search',$static)
+    foreach ($id in $heroes.Keys) {
+        $hits = $find.Invoke($null,@($stats,$heroes[$id]['name']))
+        Assert-TideOverlay ($hits -contains $id) "hero lookup failed for $id"
+    }
+    foreach ($term in 'ys','YaSuO','157',$heroes['157']['title']) {
+        Assert-TideOverlay ($find.Invoke($null,@($stats,$term))[0] -eq '157') "search failed for $term"
+    }
+    $hits = $find.Invoke($null,@($stats,' T M '))
+    Assert-TideOverlay ($hits[0] -eq '17' -and $hits -contains '223') 'disambiguate shared initials by pick rate'
+    Assert-TideOverlay ($find.Invoke($null,@($stats,'xyzNotFound')).Length -eq 0) 'empty search results'
+    $picker = $pickerType.GetConstructors($instance)[0].Invoke(@($art,[Drawing.Rectangle]::new(50,80,334,33),[single]1,'157'))
+    try {
+        $inputBox=$pickerType.GetField('input',$instance).GetValue($picker)
+        $inputBox.Text='tm'
+        $command=$pickerType.GetMethod('Command',$instance)
+        $null=$command.Invoke($picker,@([Windows.Forms.Keys]::Down))
+        $null=$command.Invoke($picker,@([Windows.Forms.Keys]::Enter))
+        Assert-TideOverlay ($pickerType.GetProperty('SelectedHero',$instance).GetValue($picker) -eq '223') 'keyboard selection'
+    } finally { $picker.Dispose() }
+    Write-Output "PASS search for $($heroes.Count) names, titles, English, shared initials, empty results and keyboard selection"
     # Feedback extends toward the center. Sample inside the artwork, away from antialiased edges.
     $renderDock = $artType.GetMethod('Dock',$instance)
     foreach ($dockLeft in @($false,$true)) {
@@ -184,7 +221,7 @@ try {
     foreach ($lobby in @($false,$true)) {
         $image = $renderPanel.Invoke($art,@('10',$options,[single]1,$lobby,$null))
         try {
-            Assert-TideOverlay ($image.Height -eq 511) 'hero actions must sit directly above the footer'
+            Assert-TideOverlay ($image.Height -eq $fullHeight) 'hero actions must sit directly above the footer'
             $region = [Drawing.Rectangle]::new(0,0,$image.Width,$toolsY)
             $crop = $image.Clone($region,$image.PixelFormat)
             $stream = [IO.MemoryStream]::new()
@@ -245,7 +282,7 @@ try {
     Write-Output 'PASS Rell win rate drawn beneath slot 10 at three resolutions'
 
     foreach ($id in $heroes.Keys) {
-        Assert-TideOverlay ($heightFor.Invoke($art,@($id,$options,$true)) -eq 511) "lobby must not reserve room for augments on hero $id"
+        Assert-TideOverlay ($heightFor.Invoke($art,@($id,$options,$true)) -eq $fullHeight) "lobby must not reserve room for augments on hero $id"
         $records = $heroes[$id]['destinyItems']
         $rows = $destiny.Invoke($stats,@($id))
         Assert-TideOverlay ($rows.Length -eq [Math]::Min(3,$records.Length)) "wrong destiny item count for $id"
@@ -254,7 +291,7 @@ try {
             Assert-TideOverlay (($rows[$i] -join ',') -eq ($sorted[$i] -join ',')) "wrong item, win rate or games for hero $id"
         }
         $height = $heightFor.Invoke($art,@($id,$options,$false))
-        Assert-TideOverlay ($height -eq 511) "game panel must not reserve space for a collection on hero $id"
+        Assert-TideOverlay ($height -eq $fullHeight) "game panel must not reserve space for a collection on hero $id"
         $maxHeight = [Math]::Max($maxHeight,$height)
     }
     foreach ($size in @([Drawing.Size]::new(720,480),[Drawing.Size]::new(1280,720),
@@ -374,6 +411,36 @@ foreach ($member in 'HeldConfirmed','LastOffer','RecordHeld','ConfirmSlots','pre
 }
 Write-Output 'PASS no pick tracking or pick notifications in the overlay'
 $notify=[Action[string,string,bool]]{ param($status,$hero,$reset) }
+$layer=$layerType.GetConstructors($instance)[0].Invoke(@($stats,$notify))
+try {
+    $choice=$layerType.GetMethod('ApplyPanelChoice',$instance)
+    $lockState=$layerType.GetProperty('LockedHero',$instance)
+    $shown=$layerType.GetProperty('PanelHero',$instance)
+    $sample=$layerType.GetMethod('AcceptHeroSample',$instance)
+    $kind=$layerType.GetField('kind',$instance)
+    $kind.SetValue($layer,1)
+    $choice.Invoke($layer,@('17'))
+    Assert-TideOverlay ($shown.GetValue($layer) -eq '17' -and $lockState.GetValue($layer) -eq '17') 'lock from waiting lobby'
+    $delayed=[Activator]::CreateInstance($assembly.GetType('Tide.OverlayOptions'),$true)
+    $delayed.hero='157'
+    $delayed.panel=$delayed.cards=$delayed.enabled=$true
+    $layerType.GetMethod('Configure',$instance).Invoke($layer,@($delayed))
+    $layerType.GetField('timer',$instance).GetValue($layer).Stop()
+    Assert-TideOverlay ($shown.GetValue($layer) -eq '17') 'delayed main window settings cannot remove picker lock'
+    $kind.SetValue($layer,2)
+    $choice.Invoke($layer,@('21'))
+    $layerType.GetMethod('BeginRefresh',$instance).Invoke($layer,$null)
+    foreach ($id in '157','157') { $sample.Invoke($layer,@($id)) }
+    Assert-TideOverlay ($shown.GetValue($layer) -eq '21' -and $lockState.GetValue($layer) -eq '21') 'card refresh and HUD observations keep the new lock'
+    $choice.Invoke($layer,(,$null))
+    Assert-TideOverlay ($null -eq $shown.GetValue($layer) -and $layerType.GetField('heroRemaining',$instance).GetValue($layer) -gt 0) 'unlock immediately restarts portrait check'
+    foreach ($id in '157','157') { $sample.Invoke($layer,@($id)) }
+    Assert-TideOverlay ($shown.GetValue($layer) -eq '157' -and $null -eq $lockState.GetValue($layer)) 'automatic recognition after unlock'
+    $choice.Invoke($layer,@('157'))
+    $layerType.GetMethod('EndGame',$instance).Invoke($layer,$null)
+    Assert-TideOverlay ($null -eq $lockState.GetValue($layer) -and $null -eq $shown.GetValue($layer)) 'match end unlocks the same champion'
+    Write-Output 'PASS native search lock, delayed settings, card refresh, restore and end of game'
+} finally { $layer.Dispose() }
 $layer=$layerType.GetConstructors($instance)[0].Invoke(@($stats,$notify))
 try {
     $start=$layerType.GetMethod('BeginHeroRefresh',$instance)

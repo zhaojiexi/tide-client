@@ -233,6 +233,8 @@ namespace Tide
         {
             if (stopping.IsCancellationRequested) return;
             var message=new { type="overlay",status=status,hero=hero,reset=reset,
+                              heroRevision=gameLayer==null?0:gameLayer.HeroRevision,
+                              lockedHero=gameLayer==null?null:gameLayer.LockedHero,
                               inSession=gameLayer!=null && gameLayer.InSession };
             browser.CoreWebView2.PostWebMessageAsJson(json.Serialize(message));
             Program.SmokeLog("Overlay: "+status);
@@ -584,6 +586,18 @@ namespace Tide
                     const revision=gameRevision;
                     click('[data-do=reset]');
                     result.reset=gameRevision>revision;
+                    receiveOverlay({inSession:true,heroRevision:1,lockedHero:'17',hero:'17'});
+                    result.panelLock=overlay.manual && state.hero==='17' && get('h1').innerText==='提莫';
+                    receiveOverlay({inSession:true,heroRevision:1,hero:'21'});
+                    result.panelKeepsLock=state.hero==='17';
+                    receiveOverlay({inSession:true,heroRevision:2,lockedHero:'157',hero:'157'});
+                    result.panelSwitch=overlay.manual && state.hero==='157';
+                    receiveOverlay({inSession:true,heroRevision:3,lockedHero:null});
+                    result.panelAuto=!overlay.manual && overlay.heroRevision===3;
+                    receiveOverlay({inSession:true,heroRevision:4,lockedHero:'157',hero:'157'});
+                    result.panelSame=overlay.manual && state.hero==='157';
+                    receiveOverlay({inSession:false,heroRevision:5,reset:true});
+                    result.panelEnd=!overlay.manual && !inSession;
                     click('#overlay-launch');
                     const live=get('[data-overlay=enabled]');
                     result.defaultOn=live.checked;

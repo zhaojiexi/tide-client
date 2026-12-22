@@ -18,6 +18,7 @@ namespace Tide
         [StructLayout(LayoutKind.Sequential)]
         private struct NativeRect { internal int Left, Top, Right, Bottom; }
         [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd,StringBuilder text,int length);
         [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hwnd,out NativeRect rect);
         [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hwnd,ref Point point);
@@ -26,7 +27,9 @@ namespace Tide
         private readonly Timer timer=new Timer{Interval=140};
         private readonly Stopwatch clock=Stopwatch.StartNew();
         private readonly List<PassiveLabel> labels=new List<PassiveLabel>();
-        private OverlayButton rescanButton, mainButton, dockButton;
+        private OverlayButton rescanButton, mainButton, dockButton, searchButton, restoreButton;
+        private HeroPicker picker;
+        private float searchScale;
         private readonly DockState dock=new DockState();
         private bool ClickDock { get { return kind==2 && opt.clickToExpand; } }
         private const int CardAttempts=4;
@@ -71,6 +74,8 @@ namespace Tide
         private LobbyResult seated;
         private int kind;
         internal bool InSession { get { return inLobby || game!=IntPtr.Zero; } }
+        internal int HeroRevision { get { return opt.heroRevision; } }
+        internal string LockedHero { get { return manual?current:null; } }
         // A dock is available even when the lobby probe found no portraits.
         // Keep the last champion for the loading-screen handoff, but don't show
         // their build indefinitely if the selection screen disappears.
@@ -93,7 +98,7 @@ namespace Tide
         {
             if(data==value){queuedData=null;return;}
             epoch++;
-            if(scanning){queuedData=value;return;}
+            if(scanning || picker!=null){queuedData=value;return;}
             var nextArt=new OverlayArt(value);
             HideAll();ClearLabels();
             art.Dispose();art=nextArt;data=value;queuedData=null;
@@ -106,6 +111,12 @@ namespace Tide
         }
         internal void Configure(OverlayOptions value)
         {
+            // A WebView message queued before a native selection must not undo it.
+            if(value.heroRevision<HeroRevision){
+                value.heroRevision=HeroRevision;
+                value.manual=manual;
+                value.hero=opt.hero;
+            }
             if(game!=IntPtr.Zero && (value.gameRevision<opt.gameRevision || value.sessionRevision<opt.sessionRevision))return;
             if(opt.gameRevision!=value.gameRevision){
                 epoch++;
@@ -120,16 +131,16 @@ namespace Tide
                 if(heroRemaining==0)CancelRefresh();
             }
             if(opt.panel && !value.panel)CancelRefresh();
+            if(!value.enabled || !value.panel || value.dockLeft!=opt.dockLeft ||
+               value.clickToExpand!=opt.clickToExpand || value.manual!=manual ||
+               (manual && value.hero!=current))DismissPicker();
             if(opt.panel!=value.panel || opt.dockLeft!=value.dockLeft || opt.clickToExpand!=value.clickToExpand){
                 dock.ResetInteraction();HideButtons();
             }
             opt=value;
             bool pin=value.manual && data.Hero(value.hero)!=null;
             if(pin!=manual || (pin && current!=value.hero)){
-                epoch++; manual=pin; current=pin?value.hero:null;
-                if(!pin && sessionHero!=null)sessionHero.Save(null);
-                CancelRefresh();
-                candidateHero=null; confirmed=0; hudConfirmed=false; viegoChecks=0; nextHud=nextScan=0;
+                ChangeHeroMode(pin?value.hero:null);
                 Status(pin?"本局已锁定 "+data.Hero(current)["name"]:"等待自动识别英雄");
             }
             if(current==opt.hero)SaveSession();
@@ -147,6 +158,9 @@ namespace Tide
         {
             disposed=true;epoch++;
             timer.Stop();timer.Dispose();
+            DismissPicker();
+            if(searchButton!=null)searchButton.Dispose();
+            if(restoreButton!=null)restoreButton.Dispose();
             if(rescanButton!=null)rescanButton.Dispose();
             if(mainButton!=null)mainButton.Dispose();
             if(dockButton!=null)dockButton.Dispose();
@@ -186,6 +200,8 @@ namespace Tide
         private void HideButtons()
         {
             buttonAction=RescanAction.None;
+            if(searchButton!=null && searchButton.Visible)searchButton.Hide();
+            if(restoreButton!=null && restoreButton.Visible)restoreButton.Hide();
             if(rescanButton!=null && rescanButton.Visible)rescanButton.Hide();
             if(mainButton!=null && mainButton.Visible)mainButton.Hide();
             if(dockButton!=null && dockButton.Visible)dockButton.Hide();
@@ -196,9 +212,68 @@ namespace Tide
         }
         private bool PanelClick(MouseEventArgs args)
         {
-            return args.Button==MouseButtons.Left && !disposed && opt.enabled && opt.panel &&
+            return args.Button==MouseButtons.Left && picker==null && !disposed && opt.enabled && opt.panel &&
                 foreground!=IntPtr.Zero && GetForegroundWindow()==foreground &&
                 (kind==1 || (kind==2 && foreground==game));
+        }
+        private void ChangeHeroMode(string hero)
+        {
+            epoch++;manual=hero!=null;current=hero;
+            if(!manual && sessionHero!=null)sessionHero.Save(null);
+            CancelRefresh();
+            candidateHero=null;confirmed=0;hudConfirmed=false;viegoChecks=0;
+            nextHud=nextScan=0;lastRendered=null;
+        }
+        private void ApplyPanelChoice(string hero)
+        {
+            if(disposed || (hero==null && !manual) || (hero!=null && data.Hero(hero)==null))return;
+            opt.heroRevision++;
+            opt.manual=hero!=null;
+            if(hero!=null)opt.hero=hero;
+            ChangeHeroMode(hero);
+            if(manual){
+                SaveSession();
+                Status("本局已锁定 "+data.Hero(hero)["name"],hero);
+            }else{
+                // Restore is a portrait rescan even in a game with active card labels.
+                lastStatus=null;
+                BeginHeroRefresh();
+            }
+        }
+        private void DismissPicker()
+        {
+            var form=picker;
+            picker=null;
+            if(form!=null && !form.IsDisposed)form.Close();
+        }
+        private void RequestSearch(object sender,MouseEventArgs args)
+        {
+            if(!dock.Expanded || !PanelClick(args) || searchButton==null || !searchButton.Visible)return;
+            IntPtr target=foreground;
+            try {
+                epoch++;
+                var form=new HeroPicker(art,searchButton.Bounds,searchScale,PanelHero);
+                picker=form;
+                form.FormClosed+=delegate {
+                    if(picker!=form)return;
+                    picker=null;
+                    lastRendered=null;nextScan=0;
+                    if(disposed || target!=foreground || !IsWindow(target) || IsIconic(target))return;
+                    // Return focus only when the picker owns it. Never override Alt+Tab.
+                    var active=GetForegroundWindow();
+                    if(form.IsHandleCreated && active==form.Handle)SetForegroundWindow(target);
+                    if(form.SelectedHero!=null)ApplyPanelChoice(form.SelectedHero);
+                };
+                form.Show();
+            } catch(Exception ex) {
+                DismissPicker();
+                Program.SmokeLog("Hero search: "+ex.GetType().Name);
+                Status("暂时无法搜索，请在主界面切换英雄");
+            }
+        }
+        private void RequestRestore(object sender,MouseEventArgs args)
+        {
+            if(dock.Expanded && manual && PanelClick(args))ApplyPanelChoice(null);
         }
         private void RequestDock(object sender,MouseEventArgs args)
         {
@@ -307,15 +382,22 @@ namespace Tide
         {
             try { Inspect(); }
             catch(Exception ex) {
-                epoch++;HideAll();ClearLabels();Program.SmokeLog("Overlay: "+ex.GetType().Name);
+                epoch++;DismissPicker();HideAll();ClearLabels();Program.SmokeLog("Overlay: "+ex.GetType().Name);
                 Status("窗口暂时不可用，等待重新识别");
             }
         }
         private void Inspect()
         {
             if(disposed)return;
-            if(!scanning && queuedData!=null)UpdateData(queuedData);
             if(game!=IntPtr.Zero && !IsWindow(game)) EndGame();
+            // Search is the only focusable overlay. Freeze the panel and screen
+            // capture while the user types, including during IME composition.
+            if(picker!=null){
+                Rectangle ownerArea;
+                if(picker.Visible && picker.ContainsFocus && Target(foreground,out ownerArea)==kind && ownerArea==bounds)return;
+                DismissPicker();
+            }
+            if(!scanning && queuedData!=null)UpdateData(queuedData);
             if(!opt.enabled || (!opt.panel && !opt.cards && !opt.bench)){
                 if(game==IntPtr.Zero)timer.Stop();
                 return;
@@ -405,7 +487,8 @@ namespace Tide
         }
         private void EndGame()
         {
-
+            DismissPicker();
+            if(manual)opt.heroRevision++;
             if(sessionHero!=null){sessionHero.Save(null);sessionHero=null;}
             epoch++;opt.candidates=new string[0];opt.stage=0;opt.manual=false;
             game=IntPtr.Zero;manual=false;current=null;inLobby=false;hudConfirmed=false;viegoChecks=0;
@@ -446,6 +529,8 @@ namespace Tide
             foreach(var label in labels)if(label.Visible)drawn.Add(label.Bounds);
             if(rescanButton!=null && rescanButton.Visible)drawn.Add(rescanButton.Bounds);
             if(mainButton!=null && mainButton.Visible)drawn.Add(mainButton.Bounds);
+            if(searchButton!=null && searchButton.Visible)drawn.Add(searchButton.Bounds);
+            if(restoreButton!=null && restoreButton.Visible)drawn.Add(restoreButton.Bounds);
             if(dockButton!=null && dockButton.Visible)drawn.Add(dockButton.Bounds);
             return drawn.ToArray();
         }
@@ -794,6 +879,25 @@ namespace Tide
                 }
             }
             var action=LabelLayout.ActionFor(kind==1,waiting,opt);
+            if(opt.panel && expanded){
+                if(searchButton==null){
+                    searchButton=new OverlayButton{AccessibleName="搜索并锁定本局英雄"};
+                    searchButton.MouseClick+=RequestSearch;
+                }
+                searchScale=s;
+                Point field=LabelLayout.SearchAt(bounds.Size,s,waiting,opt.dockLeft).Location;
+                field.Offset(bounds.Left,bounds.Top+offset);
+                using(var tile=OverlayArt.SearchTile(s,waiting))searchButton.Present(tile,field);
+            } else if(searchButton!=null && searchButton.Visible)searchButton.Hide();
+            if(opt.panel && expanded && manual){
+                if(restoreButton==null){
+                    restoreButton=new OverlayButton{AccessibleName="恢复自动识别本局英雄"};
+                    restoreButton.MouseClick+=RequestRestore;
+                }
+                Point restore=LabelLayout.RestoreAt(bounds.Size,s,waiting,opt.dockLeft).Location;
+                restore.Offset(bounds.Left,bounds.Top+offset);
+                using(var tile=OverlayArt.RestoreTile(s))restoreButton.Present(tile,restore);
+            } else if(restoreButton!=null && restoreButton.Visible)restoreButton.Hide();
             if(opt.panel && expanded && action!=RescanAction.None){
                 if(rescanButton==null){
                     rescanButton=new OverlayButton();
@@ -803,7 +907,7 @@ namespace Tide
                 rescanButton.AccessibleName=action==RescanAction.Hero?"重新识别本局英雄":"重新识别当前海克斯卡牌";
                 Point location=LabelLayout.RescanAt(bounds.Size,s,waiting,kind==1,opt.dockLeft).Location;
                 location.Offset(bounds.Left,bounds.Top+offset);
-                using(var button=OverlayArt.RescanTile(s))rescanButton.Present(button,location);
+                using(var button=OverlayArt.RescanTile(s,action))rescanButton.Present(button,location);
             } else {
                 buttonAction=RescanAction.None;
                 if(rescanButton!=null && rescanButton.Visible)rescanButton.Hide();
