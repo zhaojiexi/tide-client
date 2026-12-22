@@ -50,7 +50,7 @@ namespace Tide
         // Approximate text and second-pass text both require a unique icon.
         private int tentativeSlots,templateSlots;
         private int exactBatchSlots;
-        private byte[] pendingSheet;
+        private byte[] pendingSheet, titleSheet, rawTile;
         private OfferIconReader icons;
         private string[] checkedTitles, checkedSlots;
         private int checkedTentative,checkedTemplates;
@@ -407,10 +407,14 @@ namespace Tide
 
         // Normalize to black-on-white and stack the titles in a single OCR job.
         // Ignore bright vertical strokes spanning the whole strip (card borders).
-        private static byte[] Stack(BitmapData data, Size client, Point[] centers, int cy)
+        private byte[] Stack(BitmapData data, Size client, Point[] centers, int cy)
         {
             int count=centers.Length;
-            byte[] sheet = new byte[TileWidth * TileHeight * count];
+            // One scan at a time. Read clears pendingSheet before reusing the
+            // buffer, and Windows OCR takes its own copy of the pixels.
+            int length=TileWidth*TileHeight*count;
+            if(titleSheet==null || titleSheet.Length!=length)titleSheet=new byte[length];
+            byte[] sheet=titleSheet;
             for (int j = 0; j < sheet.Length; ++j) sheet[j] = 255;
             int left = Band(client).Left;
             for (int slot = 0; slot < count; ++slot)
@@ -712,14 +716,13 @@ namespace Tide
                 if(detected && canCheckIcons && templates!=null && !IsPentakill(found) &&
                    (found.Length==0 || tentativeSlots!=0 || found.Any(id=>String.IsNullOrEmpty(id) || longerHeadings.ContainsKey(id)))){
                     if(found.Length==0)found=new string[count];
-                    MatchTitles(band,client,found,titleCenter,centers);
+                    MatchTitles(band,client,found,titleCenter,centers,sheet);
                 }
                 if(sheet!=null && tentativeSlots!=0){
                     for(int slot=0;slot<found.Length;slot++){
-                        string marked;
-                        if((tentativeSlots&(1<<slot))!=0 && !String.IsNullOrEmpty(found[slot]) &&
-                           markedTitles.TryGetValue(found[slot],out marked) && EndsInExclamation(sheet,slot))
-                            found[slot]=found.Contains(marked) ? "" : marked;
+                        if((tentativeSlots&(1<<slot))==0)continue;
+                        string id=CheckPunctuation(sheet,slot,found[slot]);
+                        if(id!=found[slot])found[slot]=found.Contains(id) ? "" : id;
                     }
                 }
                 int matched = 0;
@@ -787,8 +790,9 @@ namespace Tide
                 var tile=ZoomTitle(sheet,slot,1.25);
                 string key=tile==null ? "" : ReadKey(readText(tile,1,300)[0]);
                 string id;
-                if(!titles.TryGetValue(key,out id) || String.IsNullOrEmpty(id) ||
-                   baseline.Where((value,i)=>i!=slot).Contains(id)){
+                titles.TryGetValue(key,out id);
+                id=CheckPunctuation(sheet,slot,id);
+                if(String.IsNullOrEmpty(id) || baseline.Where((value,i)=>i!=slot).Contains(id)){
                     if(wasConfirmed)return baseline;
                     id="";
                     // A patch mismatch disables the icon atlas. If isolated
@@ -831,7 +835,7 @@ namespace Tide
         // A short, lost or garbled line may still have a distinctive full
         // shape. Require the icon on the same card before showing a match.
         // Only expand an exact name when the whole longer heading is visible.
-        private void MatchTitles(Bitmap band,Size client,string[] ids,int centerY,Point[] centers)
+        private void MatchTitles(Bitmap band,Size client,string[] ids,int centerY,Point[] centers,byte[] sheet)
         {
             int h=client.Height,left=Band(client).Left;
             int rx=(int)(h*.112),ry=(int)(h*.018);
@@ -841,6 +845,9 @@ namespace Tide
                 HashSet<string> longer=null;
                 if(!String.IsNullOrEmpty(ids[i]) && (tentativeSlots&bit)==0 &&
                    !longerHeadings.TryGetValue(ids[i],out longer))continue;
+                // A complete stem and a visible ! only need the icon check.
+                // Avoid rendering the entire catalog to rediscover that mark.
+                if(sheet!=null && CheckPunctuation(sheet,i,ids[i])!=ids[i])continue;
                 var region=new Rectangle(centers[i].X-left-rx,centerY-ry,2*rx,2*ry);
                 string id=templates.Match(band,region,(float)(h*20/1080.0),(float)(h*21/1080.0),(float)(h*26/1080.0));
                 if(id==null){
@@ -858,6 +865,14 @@ namespace Tide
             }
         }
 
+        // Apply the same check to the initial strip and later single-card reads.
+        private string CheckPunctuation(byte[] sheet,int slot,string id)
+        {
+            string marked;
+            return !String.IsNullOrEmpty(id) && markedTitles.TryGetValue(id,out marked) &&
+                EndsInExclamation(sheet,slot) ? marked : id;
+        }
+
         // OCR can reduce the final ! to a comma or omit it. In the normalized
         // title, require a narrow isolated stem, a gap and a separate dot.
         // This reading stays tentative until its own icon also matches.
@@ -866,7 +881,9 @@ namespace Tide
             int offset=slot*TileWidth*TileHeight;
             int right=-1,left=-1;
             bool[] rows=new bool[TileHeight];
-            for(int x=TileWidth-14;x>TileWidth/2;x--){
+            // The outer eighth can contain a partial glowing card border.
+            // Only inspect the centered title, well inside that glow.
+            for(int x=TileWidth*7/8;x>TileWidth/2;x--){
                 bool ink=false;
                 for(int y=TileHeight/2-20;y<=TileHeight/2+20;y++){
                     if(sheet[offset+y*TileWidth+x]>=140)continue;
@@ -1006,11 +1023,13 @@ namespace Tide
         // Stack's high contrast and interpolation can merge strokes in a
         // short title. Read only unresolved slots from the original pixels,
         // keeping the antialiased edges and excluding borders and type tags.
-        private static byte[] RawTitle(Bitmap band,Rectangle crop,int zoom)
+        private byte[] RawTitle(Bitmap band,Rectangle crop,int zoom)
         {
             if(!new Rectangle(Point.Empty,band.Size).Contains(crop))return null;
             int width=crop.Width*zoom,ink=0;
-            var tile=new byte[width*crop.Height*zoom];
+            int length=width*crop.Height*zoom;
+            if(rawTile==null || rawTile.Length!=length)rawTile=new byte[length];
+            var tile=rawTile;
             var row=new byte[crop.Width*4];
             var data=band.LockBits(crop,ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
             try{
@@ -1051,6 +1070,8 @@ namespace Tide
                 int bit=1<<i;
                 bool uncertain=(tentativeSlots&bit)!=0;
                 if(!uncertain && !String.IsNullOrEmpty(ids[i]))continue;
+                // Re-reading an exact stem cannot arbitrate the two spellings.
+                if(!String.IsNullOrEmpty(ids[i]) && markedTitles.ContainsKey(ids[i]))continue;
                 try{
                     int left=centers[i].X-region.Left-width/2;
                     var crop=new Rectangle(left,top,width,height);
@@ -1224,7 +1245,8 @@ namespace Tide
             string key=CatalogKey(Clean(raw));
             if(key.Length==0 || (key[0]!='1' && key[0]!='丨') || titles.ContainsKey(key))return key;
             string rest=CatalogKey(key.Substring(1));
-            if(rest!="捐赠" && (rest.Length<4 || rest.Any(c=>c<'\u4e00' || c>'\u9fff')))return key;
+            string stem=rest.EndsWith("!",StringComparison.Ordinal)?rest.Substring(0,rest.Length-1):rest;
+            if(rest!="捐赠" && (stem.Length<4 || stem.Any(c=>c<'\u4e00' || c>'\u9fff')))return key;
             string id;
             return titles.TryGetValue(rest,out id) && id!="" ? rest : key;
         }

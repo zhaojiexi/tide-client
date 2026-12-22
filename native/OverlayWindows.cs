@@ -455,7 +455,7 @@ namespace Tide
                 Label(g,art.Data.Hero(hero)["name"].ToString(),0,h*.29f+96,tw,42,26,White,true,1);
                 string hint=expanded ? (opt.clickToExpand?"再次点击小鹿收起，或移开鼠标 2 秒":"移开鼠标 2 秒后收起小窗")
                     : opt.clickToExpand?"移到"+corner+"，点击小鹿展开小窗":"悬停在"+corner+"的小鹿上展开小窗";
-                string sub=expanded && opt.cards?"点击「重新识别卡牌」预览选牌标注":
+                string sub=expanded && opt.cards?"点击「"+OverlayArt.CardRescanLabel+"」预览选牌标注":
                     opt.pinDock?"小鹿在对局中始终显示":"首轮选牌结束后小鹿会隐藏，鼠标靠近时显示";
                 Label(g,hint,0,h*.29f+155,tw,28,16,White,false,1);
                 Label(g,sub,0,h*.29f+191,tw,24,13,Gray,false,1);

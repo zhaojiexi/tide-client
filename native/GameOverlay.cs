@@ -176,6 +176,7 @@ namespace Tide
         {
             CancelRefresh();
             ClearOffer();
+            dock.ObserveOffer(clock.ElapsedMilliseconds,false,false);
             seated=null;benchKey=null;lastRendered=null;
             candidateHero=null;confirmed=0;dock.ResetInteraction();
         }
@@ -343,11 +344,11 @@ namespace Tide
         }
         private void AcceptOffer(string[] cards)
         {
-            if(kind==2)dock.ObserveOffer(clock.ElapsedMilliseconds,cardSurface && refreshRemaining==0,
-                cards!=null && cards.Count(id=>!String.IsNullOrEmpty(id))>=2);
             Track(cards);
-            if(refreshRemaining==0)return;
             int count=misses==0?visible.Count(id=>!String.IsNullOrEmpty(id)):0;
+            if(kind==2)dock.ObserveOffer(clock.ElapsedMilliseconds,
+                cardSurface && visible.Length>0 && refreshRemaining==0,count>=2);
+            if(refreshRemaining==0)return;
             if(--refreshRemaining>0 && count<2)return;
             refreshRemaining=0;
             feedback=count>=2?"已识别 "+count+" 张":"未识别到卡牌";
@@ -904,7 +905,7 @@ namespace Tide
                     rescanButton.MouseClick+=RequestRescan;
                 }
                 buttonAction=action;
-                rescanButton.AccessibleName=action==RescanAction.Hero?"重新识别本局英雄":"重新识别当前海克斯卡牌";
+                rescanButton.AccessibleName=action==RescanAction.Hero?"重新识别本局英雄":OverlayArt.CardRescanLabel;
                 Point location=LabelLayout.RescanAt(bounds.Size,s,waiting,kind==1,opt.dockLeft).Location;
                 location.Offset(bounds.Left,bounds.Top+offset);
                 using(var button=OverlayArt.RescanTile(s,action))rescanButton.Present(button,location);

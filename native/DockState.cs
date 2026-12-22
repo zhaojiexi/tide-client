@@ -8,13 +8,13 @@ namespace Tide
     internal sealed class DockState
     {
         private long pinnedUntil, revealUntil, leaveAt;
-        private bool showingOffer, seenNames;
+        private bool showingOffer;
         internal bool Expanded { get; private set; }
 
         internal void BeginGame(long now)
         {
             ResetInteraction();
-            showingOffer=seenNames=false;
+            showingOffer=false;
             // Loading, joining late or playing without card recognition must
             // not keep the icon pinned for the entire match.
             pinnedUntil=now+300000;
@@ -26,13 +26,12 @@ namespace Tide
             revealUntil=leaveAt=0;
         }
 
-        internal void ObserveOffer(long now,bool detected,bool named)
+        internal void ObserveOffer(long now,bool detected,bool confirmed)
         {
-            // An unreadable card row still needs a visible rescan button.
-            // Only a named offer ends the initial pin.
-            bool present=named || detected;
-            if(named)seenNames=true;
-            if(showingOffer && !present && seenNames)pinnedUntil=Math.Min(pinnedUntil,now+500);
+            // A border alone may be a combat effect. It can bridge a short
+            // miss during an existing offer, but cannot reveal a hidden icon.
+            bool present=confirmed || (showingOffer && detected);
+            if(showingOffer && !present)pinnedUntil=Math.Min(pinnedUntil,now+500);
             showingOffer=present;
         }
 

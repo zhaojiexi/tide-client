@@ -230,10 +230,17 @@ class OfferIcons
                 using(var fmt=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center}){
                     g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
                     g.DrawString(names["1322"],font,Brushes.Ivory,cx-(exclamation?8:0),cy,fmt);
+                    // A short strip of border glow survives the full-height border filter.
+                    g.FillRectangle(Brushes.LightGray,cx+211,cy-23,5,48);
                     if(exclamation){
                         g.FillRectangle(Brushes.White,cx+59,cy-7,3,14);
                         g.FillRectangle(Brushes.White,cx+59,cy+11,3,3);
                     }
+                }
+                if(exclamation)foreach(string raw in new[]{"1罪恶快感！","丨罪恶快感!"}){
+                    var exact=new CardReader(names,(sheet,count,timeout)=>new[]{names["3116"],names["1038"],raw});
+                    var first=exact.Read(band,size);
+                    Check(exact.VerifyIcons(marked,size,first,root).SequenceEqual(cards),"Border obscured marked title "+raw);
                 }
                 foreach(string text in new[]{"罪恶快感","罪恶快感'","1罪恶快感，"}){
                     var probe=new CardReader(names,(sheet,count,timeout)=>count==1 ?
@@ -248,6 +255,15 @@ class OfferIcons
                     if(exclamation){
                         Check(scan(normal).SequenceEqual(unverified),"1322 icon accepted a visible exclamation");
                         Check(scan(marked).SequenceEqual(cards),"Failed to recover 3004 from missing OCR punctuation");
+                        var live=new CardReader(names,(sheet,count,timeout)=>count==1 ?
+                            new[]{text} : new[]{names["3116"],names["1038"],text},liveVerification:true);
+                        for(int pass=0;pass<4;pass++){
+                            // Keep the last card awaiting confirmation through the single-slot review.
+                            var ids=live.Read(band,size,true,unverified);
+                            if(live.NeedsIconCheck)ids=live.VerifyIcons(marked,size,ids,root);
+                            Check(ids.SequenceEqual(cards),"Lost 3004 on live review, pass "+pass);
+                        }
+                        Check(live.Diagnostic.Contains("slot=3"),"Punctuation test did not reach the single-slot review");
                     }else{
                         Check(scan(normal).SequenceEqual(plain),"Plain 1322 failed despite matching title and icon");
                     }

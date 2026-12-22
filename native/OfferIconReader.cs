@@ -14,6 +14,8 @@ namespace Tide
     {
         private const int Grid=14, Side=50;
         private readonly List<Glyph> glyphs=new List<Glyph>();
+        // The scan worker verifies one slot at a time.
+        private readonly RegionSum area=new RegionSum();
         private sealed class Glyph
         {
             internal string Id;
@@ -30,9 +32,9 @@ namespace Tide
             foreach(var entry in index){
                 if(!entry.Key.StartsWith("augments/",StringComparison.Ordinal))continue;
                 var box=new Rectangle(entry.Value%24*52+1,entry.Value/24*52+1,Side,Side);
-                var source=new RegionSum(atlas,box,true);
+                area.Load(atlas,box,true);
                 var feature=new float[Grid*Grid];
-                if(!source.Extract(0,0,Side,feature))continue;
+                if(!area.Extract(0,0,Side,feature))continue;
                 // Compare the eight most prominent strokes first. A mismatch
                 // here cheaply rejects most unrelated icons at each offset.
                 var order=new int[feature.Length];
@@ -47,12 +49,16 @@ namespace Tide
         // cell to retain thin glyph strokes on lower resolution clients.
         private sealed class RegionSum
         {
-            private readonly int[] pixels;
-            private readonly int stride, height;
-            internal RegionSum(Bitmap image, Rectangle box, bool alpha)
+            private int[] pixels;
+            private int stride, height;
+            internal void Load(Bitmap image, Rectangle box, bool alpha)
             {
-                stride=box.Width+1; height=box.Height;
-                pixels=new int[stride*(height+1)];
+                // Row zero and column zero stay zero. All other entries
+                // are overwritten in order, including after a failed read.
+                if(stride!=box.Width+1 || height!=box.Height){
+                    pixels=new int[(box.Width+1)*(box.Height+1)];
+                    stride=box.Width+1; height=box.Height;
+                }
                 var bits=image.LockBits(box,ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
                 try {
                     var line=new byte[box.Width*4];
@@ -109,14 +115,9 @@ namespace Tide
             return 1-distance*.5f;
         }
 
-        private bool Accept(Bitmap strip,Size size,int center,string title,bool approximate,string rival,bool template,
-                            out bool sharedConflict)
+        private bool ScanGrid(Size size,int half,bool template,Glyph target,float[] peaks)
         {
-            sharedConflict=false;
-            int h=size.Height, half=(int)Math.Ceiling(h*.074);
-            if(center<half || center+half>strip.Width)return !approximate;
-            var area=new RegionSum(strip,new Rectangle(center-half,0,2*half,strip.Height),false);
-            var peaks=new float[glyphs.Count];
+            int h=size.Height;
             var signal=new float[Grid*Grid];
             int step=Math.Max(1,(int)Math.Round(h*.004));
             int y0=(int)Math.Round(h*.30)-CardReader.IconBand(size).Top;
@@ -133,13 +134,35 @@ namespace Tide
                 int side=(int)Math.Round(h*(.060+.008*k));
                 for(int dy=-11;dy<=10;dy++)for(int dx=-reach;dx<=reach;dx++){
                     if(!area.Extract(half+dx*step-side/2,y0+dy*step-side/2,side,signal))continue;
+                    if(target!=null){
+                        if(Similarity(target,signal)>=.88f)return true;
+                        continue;
+                    }
                     for(int i=0;i<glyphs.Count;i++){
                         float value=Similarity(glyphs[i],signal);
                         if(value>peaks[i])peaks[i]=value;
-                        if(!approximate && value>=.88f && glyphs[i].Id==title)return true;
                     }
                 }
             }
+            return false;
+        }
+
+        private bool Accept(Bitmap strip,Size size,int center,string title,bool approximate,string rival,bool template,
+                            out bool sharedConflict)
+        {
+            sharedConflict=false;
+            int half=(int)Math.Ceiling(size.Height*.074);
+            if(center<half || center+half>strip.Width)return !approximate;
+            area.Load(strip,new Rectangle(center-half,0,2*half,strip.Height),false);
+            // An exact title already succeeds at .88 anywhere in the grid.
+            // Try just that glyph first. Ambiguous titles and conflicts
+            // still require the full ranking, including ties.
+            if(!approximate){
+                var target=glyphs.Find(glyph=>glyph.Id==title);
+                if(target!=null && ScanGrid(size,half,template,target,null))return true;
+            }
+            var peaks=new float[glyphs.Count];
+            ScanGrid(size,half,template,null,peaks);
             float best=0, second=0, expected=0, other=-1;string id=null;
             for(int i=0;i<peaks.Length;i++){
                 if(glyphs[i].Id==title)expected=peaks[i];

@@ -30,12 +30,13 @@ namespace Tide
 
         // Clip empty margins and normalize brightness. Require a complete
         // line of light text on a dark background, with real internal detail.
-        private static Shape Extract(Bitmap image,Rectangle rect)
+        private static Shape Extract(Bitmap image,Rectangle rect,byte[] pixels=null,byte[] line=null)
         {
             int w=rect.Width,h=rect.Height;
             if(w<8 || h<6 || !new Rectangle(Point.Empty,image.Size).Contains(rect))return null;
             int low=255,high=0;
-            byte[] pixels=new byte[w*h],line=new byte[w*4];
+            if(pixels==null)pixels=new byte[w*h];
+            if(line==null)line=new byte[w*4];
             var data=image.LockBits(rect,ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
             try{
                 for(int y=0;y<h;y++){
@@ -97,11 +98,13 @@ namespace Tide
             using(var fmt=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center}){
                 g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
                 if(size.Height!=pixels)g.ScaleTransform(1,size.Height/pixels);
+                var buffer=new byte[w*h];
+                var line=new byte[w*4];
                 foreach(var pair in names){
                     if(String.IsNullOrWhiteSpace(pair.Value))continue;
                     g.Clear(Color.FromArgb(35,35,35));
                     g.DrawString(pair.Value,font,Brushes.Ivory,w/2,h/2,fmt);
-                    Shape shape=Extract(image,new Rectangle(0,0,w,h));
+                    Shape shape=Extract(image,new Rectangle(0,0,w,h),buffer,line);
                     if(shape==null)continue;
                     shape.Id=pair.Key;
                     bank.Add(shape);

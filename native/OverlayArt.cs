@@ -253,6 +253,7 @@ namespace Tide
         internal const int Width = 362, Height = 657, WaitingWidth = 308, WaitingHeight = 133;
         internal const int DestinyWidth=264;
         internal const int ToolWidth=106, ToolHeight=27, SearchHeight=33, SearchInset=14;
+        internal const string CardRescanLabel="重新识别";
         private const int SearchSpace=SearchHeight+3;
         internal const int GameToolsY=439+SearchSpace, GameBaseHeight=GameToolsY+72;
         private int DestinyHeight(string hero) { return 35+27*Math.Max(1,Data.DestinyItems(hero).Length); }
@@ -378,7 +379,7 @@ namespace Tide
         }
         internal static Bitmap RescanTile(float scale,RescanAction action)
         {
-            return ToolTile(scale,action==RescanAction.Hero?"重新识别英雄":"重新识别卡牌",true,false);
+            return ToolTile(scale,action==RescanAction.Hero?"重新识别英雄":CardRescanLabel,true,false);
         }
         internal static Bitmap RestoreTile(float scale)
         {

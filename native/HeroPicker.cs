@@ -55,7 +55,8 @@ namespace Tide
             foreach(string token in Fold(words).Split(',')){
                 if(token==term)return 0;
                 if(token.StartsWith(term,StringComparison.Ordinal))score=1;
-                else if(score>2 && (term.Length>2 || term[0]>127) && token.Contains(term))score=2;
+                // Allow fragments like fh in bjfh, keeping single Latin letters prefix-only.
+                else if(score>2 && (term.Length>=2 || term[0]>127) && token.Contains(term))score=2;
             }
             return score;
         }

@@ -71,7 +71,7 @@ Assert-TideOverlay (Test-TideDockVisible 900) 'transient OCR miss keeps icon on 
 $dockOffer.Invoke($state,@([long]1000,$false,$false))
 Assert-TideOverlay ((Test-TideDockVisible 1499) -and !(Test-TideDockVisible 1500)) 'first offer hides after half a second'
 $dockOffer.Invoke($state,@([long]2000,$true,$false))
-Assert-TideOverlay (Test-TideDockVisible 2000) 'an unreadable later offer still reveals the rescan entry'
+Assert-TideOverlay (!(Test-TideDockVisible 2000)) 'an unconfirmed surface cannot wake the icon'
 $dockOffer.Invoke($state,@([long]2100,$false,$false))
 Move-TideDockPointer 2200 82 92
 Assert-TideOverlay ((Test-TideDockVisible 2200) -and !$dockOpen.GetValue($state)) 'nearby movement reveals only the icon'
@@ -180,19 +180,25 @@ try {
     foreach ($term in 'ys','YaSuO','157',$heroes['157']['title']) {
         Assert-TideOverlay ($find.Invoke($null,@($stats,$term))[0] -eq '157') "search failed for $term"
     }
+    foreach ($term in 'fh','FH',' F h ','bjfh','anivia',([string]$heroes['34']['title']).Substring(2)) {
+        $hits = $find.Invoke($null,@($stats,$term))
+        Assert-TideOverlay ($hits.Length -gt 0 -and $hits[0] -eq '34') "Anivia search failed for $term"
+    }
+    Assert-TideOverlay ($find.Invoke($null,@($stats,'f')) -notcontains '34') 'single Latin letter must still match only prefixes'
     $hits = $find.Invoke($null,@($stats,' T M '))
     Assert-TideOverlay ($hits[0] -eq '17' -and $hits -contains '223') 'disambiguate shared initials by pick rate'
     Assert-TideOverlay ($find.Invoke($null,@($stats,'xyzNotFound')).Length -eq 0) 'empty search results'
-    $picker = $pickerType.GetConstructors($instance)[0].Invoke(@($art,[Drawing.Rectangle]::new(50,80,334,33),[single]1,'157'))
-    try {
-        $inputBox=$pickerType.GetField('input',$instance).GetValue($picker)
-        $inputBox.Text='tm'
-        $command=$pickerType.GetMethod('Command',$instance)
-        $null=$command.Invoke($picker,@([Windows.Forms.Keys]::Down))
-        $null=$command.Invoke($picker,@([Windows.Forms.Keys]::Enter))
-        Assert-TideOverlay ($pickerType.GetProperty('SelectedHero',$instance).GetValue($picker) -eq '223') 'keyboard selection'
-    } finally { $picker.Dispose() }
-    Write-Output "PASS search for $($heroes.Count) names, titles, English, shared initials, empty results and keyboard selection"
+    $command = $pickerType.GetMethod('Command',$instance)
+    foreach ($case in @(@{term='tm'; keys='Down','Enter'; hero='223'}, @{term='fh'; keys='Enter'; hero='34'})) {
+        $picker = $pickerType.GetConstructors($instance)[0].Invoke(@($art,[Drawing.Rectangle]::new(50,80,334,33),[single]1,'157'))
+        try {
+            $inputBox = $pickerType.GetField('input',$instance).GetValue($picker)
+            $inputBox.Text = $case.term
+            foreach ($key in $case.keys) { $null = $command.Invoke($picker,@([Windows.Forms.Keys]$key)) }
+            Assert-TideOverlay ($pickerType.GetProperty('SelectedHero',$instance).GetValue($picker) -eq $case.hero) "keyboard selection for $($case.term)"
+        } finally { $picker.Dispose() }
+    }
+    Write-Output "PASS search for $($heroes.Count) names, titles, English, partial and shared initials, empty results and keyboard selection"
     # Feedback extends toward the center. Sample inside the artwork, away from antialiased edges.
     $renderDock = $artType.GetMethod('Dock',$instance)
     foreach ($dockLeft in @($false,$true)) {
@@ -432,6 +438,14 @@ try {
     $layerType.GetMethod('BeginRefresh',$instance).Invoke($layer,$null)
     foreach ($id in '157','157') { $sample.Invoke($layer,@($id)) }
     Assert-TideOverlay ($shown.GetValue($layer) -eq '21' -and $lockState.GetValue($layer) -eq '21') 'card refresh and HUD observations keep the new lock'
+    $rescan = $layerType.GetMethod('BeginRefresh',$instance)
+    $remaining = $layerType.GetField('refreshRemaining',$instance)
+    $acceptEmpty = $layerType.GetMethod('AcceptOffer',$instance)
+    for ($i=0;$i -lt 100;$i++) { $rescan.Invoke($layer,$null) }
+    Assert-TideOverlay ($remaining.GetValue($layer) -eq 4) 'repeated refresh requests must not accumulate retries'
+    for ($i=0;$i -lt 4;$i++) { $acceptEmpty.Invoke($layer,(,[string[]]@())) }
+    Assert-TideOverlay ($remaining.GetValue($layer) -eq 0 -and $lockState.GetValue($layer) -eq '21') 'an empty refresh terminates without dropping the hero'
+    Write-Output 'PASS 100 refresh requests share one four-attempt limit'
     $choice.Invoke($layer,(,$null))
     Assert-TideOverlay ($null -eq $shown.GetValue($layer) -and $layerType.GetField('heroRemaining',$instance).GetValue($layer) -gt 0) 'unlock immediately restarts portrait check'
     foreach ($id in '157','157') { $sample.Invoke($layer,@($id)) }
@@ -580,8 +594,22 @@ try {
     $afterPin=[long]($liveClock.ElapsedMilliseconds+1000)
     Assert-TideOverlay (!$dockShown.Invoke($liveDock,@($afterPin,$false,$options,$false))) 'live scan releases the initial dock after a named offer'
     $surface.SetValue($layer,$true)
-    $accept.Invoke($layer,(,[string[]]@()))
-    Assert-TideOverlay ($dockShown.Invoke($liveDock,@($afterPin,$false,$options,$false)) -and !$dockOpen.GetValue($liveDock)) 'a later card surface only reveals the live icon'
+    for($i=0;$i -lt 5;$i++){
+        $accept.Invoke($layer,(,[string[]]@()))
+        Assert-TideOverlay (!$dockShown.Invoke($liveDock,@($afterPin,$false,$options,$false))) 'battle effects must not reveal the icon'
+    }
+    $fresh.SetValue($layer,7)
+    $accept.Invoke($layer,(,$bonus))
+    Assert-TideOverlay (!$dockShown.Invoke($liveDock,@($afterPin,$false,$options,$false))) 'one frame cannot wake the icon'
+    $fresh.SetValue($layer,0)
+    $accept.Invoke($layer,(,$bonus))
+    Assert-TideOverlay (!$dockShown.Invoke($liveDock,@($afterPin,$false,$options,$false))) 'a cached frame cannot wake the icon'
+    $fresh.SetValue($layer,1)
+    $accept.Invoke($layer,(,$bonus))
+    Assert-TideOverlay (!$dockShown.Invoke($liveDock,@($afterPin,$false,$options,$false))) 'one confirmed card cannot wake the icon'
+    $fresh.SetValue($layer,2)
+    $accept.Invoke($layer,(,$bonus))
+    Assert-TideOverlay ($dockShown.Invoke($liveDock,@($afterPin,$false,$options,$false)) -and !$dockOpen.GetValue($liveDock)) 'two confirmed cards reveal only the icon'
     $surface.SetValue($layer,$false)
     $accept.Invoke($layer,(,[string[]]@()))
     Assert-TideOverlay (!$dockShown.Invoke($liveDock,@($afterPin,$false,$options,$false))) 'dismissing a later offer hides the live icon again'
