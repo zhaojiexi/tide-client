@@ -1057,6 +1057,16 @@ namespace Tide
             return ReadKey(ReadText(tile,1,remaining,crop.Width*zoom,crop.Height*zoom)[0]);
         }
 
+        // Windows OCR can drop a two-character line entirely at one scale.
+        // A blank can be retried once, but never outvote a different reading.
+        internal static bool ConfirmTightTitle(string key,int zoom,Func<int,string> read)
+        {
+            int scale=zoom>1 ? zoom+1 : 3;
+            string second=read(scale);
+            if(second=="" && key.Length==2)second=read(scale+1);
+            return second==key;
+        }
+
         private void RecoverTitles(Bitmap band,Size client,string[] ids,int centerY,Point[] centers)
         {
             var elapsed=Stopwatch.StartNew();
@@ -1086,7 +1096,7 @@ namespace Tide
                         var tight=new Rectangle(left,centerY-ry,width,2*ry);
                         key=ReadRawKey(band,tight,zoom>1 ? zoom-1 : 2,elapsed);
                         if(key==null || key.Length<2 || !titles.TryGetValue(key,out id))continue;
-                        if(ReadRawKey(band,tight,zoom>1 ? zoom+1 : 3,elapsed)!=key)continue;
+                        if(!ConfirmTightTitle(key,zoom,scale=>ReadRawKey(band,tight,scale,elapsed)))continue;
                     }
                     if(id=="" || IsPentakillId(id))continue;
                     if(!String.IsNullOrEmpty(ids[i])){

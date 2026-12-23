@@ -158,9 +158,28 @@ class OfferIcons
         }
         Console.WriteLine("PASS donation title normalization, leading stroke and icon veto");
     }
+    static void ShortTitleChecks()
+    {
+        foreach(string second in new[]{"溢流","捐赠","溢","",null}){
+            int calls=0;
+            bool ok=CardReader.ConfirmTightTitle("溢流",3,scale=>{
+                Check(scale==4+calls,"Repeated or unexpected title scale");
+                return ++calls==1 ? second : "溢流";
+            });
+            Check(ok==(second=="溢流" || second=="") && calls==(second=="" ? 2 : 1),
+                  "Conflicting, missing or timed-out short title mishandled");
+        }
+        foreach(string last in new[]{"","溢","捐赠",null}){
+            Check(!CardReader.ConfirmTightTitle("溢流",3,scale=>scale==4 ? "" : last),
+                  "Short title accepted without an independent full match");
+        }
+        Check(!CardReader.ConfirmTightTitle("魔法飞弹",3,scale=>scale==4 ? "" : "魔法飞弹"),
+              "Unexpected extra OCR for a longer title");
+        Console.WriteLine("PASS two-character title, blank scale, conflict and timeout");
+    }
     static void OriginalOffer(string root,string file,OfferIconReader verifier,string[] expected)
     {
-        var reader=new CardReader(names);
+        var reader=new CardReader(names,liveVerification:true);
         using(var frame=new Bitmap(file))
         using(var band=frame.Clone(CardReader.Band(frame.Size),PixelFormat.Format32bppArgb))
         using(var icons=frame.Clone(CardReader.IconBand(frame.Size),PixelFormat.Format32bppArgb)){
@@ -170,6 +189,10 @@ class OfferIcons
                 Check(reader.NeedsIconCheck,"Original offer did not request icon verification");
                 var result=reader.VerifyIcons(icons,frame.Size,first,root);
                 Check(result.SequenceEqual(expected),"Original offer misread: "+String.Join(",",result));
+                var second=reader.Read(band,frame.Size,true,null,rescan);
+                Check(reader.NeedsIconCheck && reader.FreshSlots==(1<<expected.Length)-1 &&
+                      reader.VerifyIcons(icons,frame.Size,second,root).SequenceEqual(expected),
+                      "Original offer failed live confirmation");
                 Check(reader.Read(band,frame.Size,true,result,rescan).SequenceEqual(expected) &&
                       !reader.NeedsIconCheck,"Stable offer changed or requested another check");
             }
@@ -927,10 +950,12 @@ class OfferIcons
         KdaTitles(root);
         SeparatorTitles(root);
         PrismaticTitles(root);
+        ShortTitleChecks();
         if(args.Length>1 && args[1]!="-")OriginalOffer(root,args[1],verifier,new[]{"1072","3118","1384"});
         if(args.Length>2 && args[2]!="-")OriginalOffer(root,args[2],verifier,new[]{"3071","1103","1403"});
         if(args.Length>3 && args[3]!="-")OriginalOffer(root,args[3],verifier,new[]{"2026","2018","1136"});
         if(args.Length>4 && args[4]!="-")OriginalOffer(root,args[4],verifier,new[]{"1041","1329","1194"});
+        if(args.Length>5 && args[5]!="-")OriginalOffer(root,args[5],verifier,new[]{"3150","1072","1311","1133"});
         SharedIconConflict(root);
         ExclamationTitles(root);
         TemplateChecks(verifier);
