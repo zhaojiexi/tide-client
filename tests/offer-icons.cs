@@ -160,22 +160,81 @@ class OfferIcons
     }
     static void ShortTitleChecks()
     {
+        var reader=new CardReader(new Dictionary<string,string>{
+            {"a","溢流"},{"b","捐赠"},{"c","魔法飞弹"},{"d","浪潮"},{"e","浪"}
+        },(sheet,count,timeout)=>new string[count]);
         foreach(string second in new[]{"溢流","捐赠","溢","",null}){
             int calls=0;
-            bool ok=CardReader.ConfirmTightTitle("溢流",3,scale=>{
+            bool fragment;
+            string matched=reader.ConfirmTightTitle("溢流",3,false,scale=>{
                 Check(scale==4+calls,"Repeated or unexpected title scale");
                 return ++calls==1 ? second : "溢流";
-            });
-            Check(ok==(second=="溢流" || second=="") && calls==(second=="" ? 2 : 1),
+            },out fragment);
+            Check(!fragment && (matched=="溢流")==(second=="溢流" || second=="") && calls==(second=="" ? 2 : 1),
                   "Conflicting, missing or timed-out short title mishandled");
         }
+        bool usedFragment;
         foreach(string last in new[]{"","溢","捐赠",null}){
-            Check(!CardReader.ConfirmTightTitle("溢流",3,scale=>scale==4 ? "" : last),
+            Check(reader.ConfirmTightTitle("溢流",3,false,scale=>scale==4 ? "" : last,out usedFragment)==null,
                   "Short title accepted without an independent full match");
         }
-        Check(!CardReader.ConfirmTightTitle("魔法飞弹",3,scale=>scale==4 ? "" : "魔法飞弹"),
+        Check(reader.ConfirmTightTitle("魔法飞弹",3,true,scale=>scale==4 ? "" : "魔法飞弹",out usedFragment)==null,
               "Unexpected extra OCR for a longer title");
-        Console.WriteLine("PASS two-character title, blank scale, conflict and timeout");
+        foreach(string first in new[]{"溢","溢流"}){
+            string second=first=="溢" ? "溢流" : "流";
+            int calls=0;
+            Check(reader.ConfirmTightTitle(first,3,true,scale=>{
+                Check(scale==4+calls,"Fragment retry reused an OCR scale");
+                return ++calls==1 ? second : "溢流";
+            },out usedFragment)=="溢流" && usedFragment && calls==2,"Fragment did not recover a twice-read full title");
+            Check(reader.ConfirmTightTitle(first,3,true,scale=>scale==4 ? second : "捐赠",out usedFragment)==null,
+                  "Fragment recovery accepted a conflicting full title");
+        }
+        foreach(string first in new[]{"浪","捐","流"}){
+            Check(reader.ConfirmTightTitle(first,3,true,scale=>first=="浪" ? "浪潮" : "捐赠",out usedFragment)==
+                  (first=="捐" ? "捐赠" : null),"Fragment accepted a standalone title or unrelated heading");
+        }
+        Console.WriteLine("PASS two-character title, blank scale, fragment, conflict and timeout");
+    }
+
+    static void IdleOfferChecks(string root)
+    {
+        var size=new Size(1920,1080);
+        var bounds=CardReader.Band(size);
+        foreach(var cards in new[]{new[]{"3085","1105","1386"},new[]{"3085","1105","1386","3132"}}){
+            int reads=0;
+            var reader=new CardReader(names,(sheet,count,timeout)=>{
+                reads++;
+                Check(count==cards.Length,"Idle probe changed the offer layout");
+                return cards.Select(id=>names[id]).ToArray();
+            },liveVerification:true);
+            using(var blank=new Bitmap(bounds.Width,bounds.Height))
+            using(var titles=Titles(size,cards,-14))
+            using(var icons=Icons(size,cards)){
+                using(var g=Graphics.FromImage(blank))g.FillRectangle(Brushes.White,120,15,18,18);
+                Check(reader.Read(blank,size).Length==0 && reader.Diagnostic!="idle probe","Cold scan skipped the layout");
+                Check(reader.Read(blank,size).Length==0 && reader.Diagnostic=="idle probe" && reads==0,
+                      "A single bright area forced a full scan while idle");
+                var first=reader.VerifyIcons(icons,size,reader.Read(titles,size),root);
+                Check(first.SequenceEqual(cards) && reads==1,"An offer did not wake idle detection on the next frame");
+                var pending=reader.VerifyIcons(icons,size,reader.Read(titles,size,true,new string[cards.Length]),root);
+                Check(pending.SequenceEqual(cards) && reads==2 && reader.FreshSlots==(1<<cards.Length)-1,
+                      "Idle detection interrupted independent frame confirmation");
+                Check(reader.Read(blank,size,true,pending).Length==0 && reader.Diagnostic!="idle probe",
+                      "Idle probe ran while an offer was still tracked");
+                reader.Read(blank,size);
+                Check(reader.Read(blank,size,true,null,true).Length==0 && reader.Diagnostic!="idle probe",
+                      "Manual rescan was skipped");
+                reader.Read(blank,size);
+                reader.ForgetOffer();
+                Check(reader.Read(blank,size).Length==0 && reader.Diagnostic!="idle probe","Focus reset retained idle state");
+                if(cards.Length==3){
+                    System.Threading.Thread.Sleep(1250);
+                    Check(reader.Read(blank,size).Length==0 && reader.Diagnostic!="idle probe","Periodic layout recheck skipped");
+                }
+            }
+        }
+        Console.WriteLine("PASS idle layout probe, three and four cards, two-frame confirmation, manual rescan and timed recheck");
     }
     static void OriginalOffer(string root,string file,OfferIconReader verifier,string[] expected)
     {
@@ -893,20 +952,66 @@ class OfferIcons
     static void KnownTitleAlias(string root)
     {
         var size=new Size(1920,1080);
-        var cards=new[]{"3085","1136","1386"};
-        using(var band=Titles(size,cards))
-        using(var matching=Icons(size,cards))
-        using(var empty=Icons(size,new[]{"3085","","1386"})){
-            var reader=new CardReader(names,(sheet,count,timeout)=>count==1 ? new[]{""} :
-                new[]{names["3085"],"扇巴学",names["1386"]});
-            var first=reader.Read(band,size);
-            Check(first[1]=="" && reader.VerifyIcons(empty,size,first,root)[1]=="",
-                  "A known alias was accepted without its artwork");
-            reader.ForgetOffer();
-            Check(reader.VerifyIcons(matching,size,reader.Read(band,size),root).SequenceEqual(cards),
-                  "The matching artwork did not verify a known OCR alias");
+        var cases=new Dictionary<string,string[]>{
+            {"1005",new[]{"喂鸣喂鸣","鳴咿鳴咿","呜鸣警报","鸣鸣警报"}},
+            {"1007",new[]{"大カ"}},{"1030",new[]{"光里卡"}},{"1044",new[]{"冰寨","冰赛"}},
+            {"1063",new[]{"侠盗恆毅"}},{"1092",new[]{"易报"}},{"1136",new[]{"扇巴学"}},{"1138",new[]{"漫血"}}
+        };
+        var verifier=new OfferIconReader(root);
+        int supported=0,ambiguous=0;
+        using(var empty=Icons(size,new[]{"3085","","1386"}))
+        using(var conflict=Icons(size,new[]{"3085","3132","1386"})){
+            foreach(var entry in cases){
+                var cards=new[]{"3085",entry.Key,"1386"};
+                using(var band=Titles(size,cards))
+                using(var matching=Icons(size,cards)){
+                    bool unique=verifier.Verify(matching,size,cards,2)[1]==entry.Key;
+                    foreach(string alias in entry.Value){
+                        var reader=new CardReader(names,(sheet,count,timeout)=>count==1 ? new[]{""} :
+                            new[]{names["3085"],alias,names["1386"]});
+                        var first=reader.Read(band,size);
+                        Check(first[1]=="" && reader.VerifyIcons(empty,size,first,root)[1]=="",
+                              "Alias accepted without its artwork: "+alias);
+                        reader.ForgetOffer();
+                        Check(reader.VerifyIcons(conflict,size,reader.Read(band,size),root)[1]=="",
+                              "Alias accepted against different artwork: "+alias);
+                        reader.ForgetOffer();
+                        var verified=reader.VerifyIcons(matching,size,reader.Read(band,size),root);
+                        Check(verified[0]==cards[0] && verified[2]==cards[2] && verified[1]==(unique ? entry.Key : ""),
+                              "Alias behaved differently from a tentative title with matching artwork: "+alias);
+                        if(unique)supported++;
+                        else ambiguous++;
+                        reader.ForgetOffer();
+                        Check(reader.Read(band,size,false)[1]=="","Alias survived with icon matching disabled: "+alias);
+                    }
+                }
+            }
         }
-        Console.WriteLine("PASS whole-title OCR aliases require matching artwork");
+        Check(supported>=5 && ambiguous>0,"Expected both distinctive and shared artwork");
+        var retryCards=new[]{"3085","1005","1386"};
+        using(var band=Titles(size,retryCards))
+        using(var matching=Icons(size,retryCards)){
+            var retry=new CardReader(names,(sheet,count,timeout)=>count==1 ? new[]{"喂鸣喂鸣"} :
+                new[]{names["3085"],"",names["1386"]});
+            var first=retry.Read(band,size);
+            Check(first[1]=="" && retry.VerifyIcons(matching,size,first,root).SequenceEqual(retryCards),
+                  "Known alias was missed when retrying a dropped OCR line");
+            int slot=0;
+            var manual=new CardReader(names,(sheet,count,timeout)=>{
+                Check(count==1,"Manual retry did not read individual slots");
+                int index=slot++;
+                return new[]{index==1 ? "喂鸣喂鸣" : names[retryCards[index]]};
+            });
+            first=manual.Read(band,size,true,new string[3],true,true);
+            Check(first[1]=="" && manual.VerifyIcons(matching,size,first,root).SequenceEqual(retryCards),
+                  "Manual per-card retry skipped alias or bypassed icon verification");
+            var fragment=new CardReader(names,(sheet,count,timeout)=>count==1 ? new[]{"喂"} :
+                new[]{names["3085"],"喂",names["1386"]});
+            Check(fragment.VerifyIcons(matching,size,fragment.Read(band,size),root)[1]=="",
+                  "A one-character fragment was accepted as an alias");
+        }
+        Console.WriteLine("PASS whole-title OCR aliases, isolated retries, and icon veto ({0} supported, {1} ambiguous)",
+                          supported,ambiguous);
     }
 
     static void SaveLayout(string root)
@@ -951,6 +1056,7 @@ class OfferIcons
         SeparatorTitles(root);
         PrismaticTitles(root);
         ShortTitleChecks();
+        IdleOfferChecks(root);
         if(args.Length>1 && args[1]!="-")OriginalOffer(root,args[1],verifier,new[]{"1072","3118","1384"});
         if(args.Length>2 && args[2]!="-")OriginalOffer(root,args[2],verifier,new[]{"3071","1103","1403"});
         if(args.Length>3 && args[3]!="-")OriginalOffer(root,args[3],verifier,new[]{"2026","2018","1136"});

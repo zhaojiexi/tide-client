@@ -63,6 +63,8 @@ namespace Tide
         private readonly bool liveVerification;
         private long nextTextReview;
         private int textReviewSlot, confirmationPasses;
+        private const int IdleLayoutInterval = 1200;
+        private long nextIdleLayoutCheck;
         private bool lastAlternateZoom, lastPartialRetry;
         internal Point[] OfferAnchors { get { return lastAnchors; } }
         internal bool OfferPresent { get; private set; }
@@ -105,10 +107,16 @@ namespace Tide
                 punctuationRivals[marked]=title.Value;
             }
             for(int i=0;i<PentakillIds.Length;i++)titles[PentakillNames[i]]=PentakillIds[i];
+            // Whole-title variants reported by AramHex 1.3.3 (augment_aliases.json and engine.py).
+            AddTitleAlias(names,"1005","喂鸣喂鸣","鳴咿鳴咿","呜鸣警报","鸣鸣警报");
+            AddTitleAlias(names,"1007","大カ");
             AddTitleAlias(names,"1026","别乏眼");
-            AddTitleAlias(names,"1063","侠盗恒毅","俠盜恆毅");
+            AddTitleAlias(names,"1030","光里卡");
+            AddTitleAlias(names,"1044","冰寨","冰赛");
+            AddTitleAlias(names,"1063","侠盗恒毅","侠盗恆毅","俠盜恆毅");
+            AddTitleAlias(names,"1092","易报");
             AddTitleAlias(names,"1136","扇巴学");
-            AddTitleAlias(names,"1138","温血");
+            AddTitleAlias(names,"1138","温血","漫血");
             AddTitleAlias(names,"1211","杀参時間");
             AddTitleAlias(names,"1420","秦鸣曲","秦鳴曲","奏嗚曲","奏鸣曲");
             AddTitleAlias(names,"2016","注廣");
@@ -133,6 +141,14 @@ namespace Tide
                 if(titles.Keys.Any(title=>title.Contains(key)))continue;
                 titleAliases[key]=titleAliases.TryGetValue(key,out prior) && prior!=id ? "" : id;
             }
+        }
+
+        private bool TryReadTitle(string key,out string id,out bool alias)
+        {
+            alias=false;
+            if(titles.TryGetValue(key,out id))return id!="";
+            alias=canCheckIcons && titleAliases.TryGetValue(key,out id) && id!="";
+            return alias;
         }
 
         private static string LayoutKey(Size size,int count)
@@ -191,6 +207,25 @@ namespace Tide
                 row[i] = new Point((int)Math.Round(client.Width * .5 + (i - (count - 1) * .5) * client.Height * .342),
                                    (int)(client.Height * .30));
             return row;
+        }
+
+        // A card row spreads bright title strokes across the strip. Sample the
+        // whole band so a shifted row can still wake the full layout scan.
+        private static bool CouldContainOffer(BitmapData data,int height)
+        {
+            int left=data.Width,right=-1;
+            int xStep=Math.Max(1,height/270),yStep=Math.Max(1,height/180);
+            int separation=(int)(height*.20);
+            for(int y=0;y<data.Height;y+=yStep){
+                int row=y*data.Stride+1;
+                for(int x=0;x<data.Width;x+=xStep){
+                    if(Marshal.ReadByte(data.Scan0,row+x*4)<120)continue;
+                    left=Math.Min(left,x);
+                    right=Math.Max(right,x);
+                    if(right-left>=separation)return true;
+                }
+            }
+            return false;
         }
 
         // The long bright sides distinguish three cards from four even when
@@ -472,6 +507,7 @@ namespace Tide
             pendingIconSlots=iconRetries=0;
             nextIconRetry=0;
             nextTextReview=0;
+            nextIdleLayoutCheck=0;
             confirmationPasses=0;
             lastAlternateZoom=lastPartialRetry=false;
             lastAnchors=null;
@@ -582,6 +618,13 @@ namespace Tide
             BitmapData data = band.LockBits(new Rectangle(Point.Empty, band.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
             try
             {
+                bool idleEligible=liveVerification && !rescan && (confirmed==null || confirmed.Length==0);
+                long now=iconRetryClock.ElapsedMilliseconds;
+                if(idleEligible && lastSize==client && now<nextIdleLayoutCheck && !CouldContainOffer(data,client.Height)){
+                    Diagnostic="idle probe";
+                    return None;
+                }
+                nextIdleLayoutCheck=0;
                 int measured3=TitleCenter(data,client,3), measured4=TitleCenter(data,client,4);
                 int three=Score(data,client,3,measured3), four=Score(data,client,4,measured4);
                 int cy3=CalibratedCenter(data,client,3,measured3,ref three);
@@ -685,6 +728,10 @@ namespace Tide
                 // remain. It can sustain its own badge, never start a new offer.
                 if(!detected && kept==null){
                     ForgetOffer();
+                    if(idleEligible){
+                        lastSize=client;
+                        nextIdleLayoutCheck=iconRetryClock.ElapsedMilliseconds+IdleLayoutInterval;
+                    }
                     Status = "等待选牌";
                     return None;
                 }
@@ -790,7 +837,9 @@ namespace Tide
                 var tile=ZoomTitle(sheet,slot,1.25);
                 string key=tile==null ? "" : ReadKey(readText(tile,1,300)[0]);
                 string id;
-                titles.TryGetValue(key,out id);
+                bool alias=false;
+                if(String.IsNullOrEmpty(baseline[slot]))TryReadTitle(key,out id,out alias);
+                else titles.TryGetValue(key,out id);
                 id=CheckPunctuation(sheet,slot,id);
                 if(String.IsNullOrEmpty(id) || baseline.Where((value,i)=>i!=slot).Contains(id)){
                     if(wasConfirmed)return baseline;
@@ -810,7 +859,7 @@ namespace Tide
                 previous=(string[])baseline.Clone();
                 previous[slot]=id;
                 exactBatchSlots=templateSlots=0;
-                tentativeSlots=titles.ContainsKey(key+"!") || (canCheckIcons && !wasConfirmed) ? 1<<slot : 0;
+                tentativeSlots=alias || titles.ContainsKey(key+"!") || (canCheckIcons && !wasConfirmed) ? 1<<slot : 0;
                 if(canCheckIcons && checkedSlots!=null){
                     // Neighboring slots already passed verification for
                     // these pixels. Only the freshly read title needs artwork.
@@ -979,11 +1028,12 @@ namespace Tide
                 if(remaining<=0)break;
                 try{
                     string id;
+                    bool alias;
                     string key=ReadKey(readText(tile,1,remaining)[0]);
-                    if(!titles.TryGetValue(key,out id) || id.Length==0)continue;
+                    if(!TryReadTitle(key,out id,out alias))continue;
                     if(kept!=null && Array.IndexOf(kept,id)>=0)continue;
                     if(!seen.Add(id)){tentativeSlots=0;return kept??None;}
-                    if(titles.ContainsKey(key+"!"))tentativeSlots |= 1<<slot;
+                    if(alias || titles.ContainsKey(key+"!"))tentativeSlots |= 1<<slot;
                     ids[slot]=id;
                 }catch(TimeoutException){break;}
             }
@@ -1057,14 +1107,36 @@ namespace Tide
             return ReadKey(ReadText(tile,1,remaining,crop.Width*zoom,crop.Height*zoom)[0]);
         }
 
-        // Windows OCR can drop a two-character line entirely at one scale.
-        // A blank can be retried once, but never outvote a different reading.
-        internal static bool ConfirmTightTitle(string key,int zoom,Func<int,string> read)
+        private bool IsTitleFragment(string text)
         {
+            return text!=null && text.Length==1 && text[0]>='\u4e00' && text[0]<='\u9fff' && !titles.ContainsKey(text);
+        }
+
+        private bool CompletesShortTitle(string fragment,string key)
+        {
+            string id;
+            return IsTitleFragment(fragment) && key!=null && key.Length==2 && key.IndexOf(fragment[0])>=0 &&
+                key.All(c=>c>='\u4e00' && c<='\u9fff') && titles.TryGetValue(key,out id) && id!="" && !IsPentakillId(id);
+        }
+
+        // The fragment can prompt one extra read but never supplies a title.
+        // Two scales must still produce the same exact complete heading.
+        internal string ConfirmTightTitle(string first,int zoom,bool allowFragment,Func<int,string> read,out bool usedFragment)
+        {
+            usedFragment=false;
             int scale=zoom>1 ? zoom+1 : 3;
+            if(allowFragment && IsTitleFragment(first)){
+                string full=read(scale);
+                if(!CompletesShortTitle(first,full))return null;
+                usedFragment=true;
+                return read(scale+1)==full ? full : null;
+            }
+            string id;
+            if(first==null || first.Length<2 || !titles.TryGetValue(first,out id) || id=="")return null;
             string second=read(scale);
-            if(second=="" && key.Length==2)second=read(scale+1);
-            return second==key;
+            usedFragment=allowFragment && CompletesShortTitle(second,first);
+            if(usedFragment || (second=="" && first.Length==2))second=read(scale+1);
+            return second==first ? first : null;
         }
 
         private void RecoverTitles(Bitmap band,Size client,string[] ids,int centerY,Point[] centers)
@@ -1079,6 +1151,7 @@ namespace Tide
             for(int i=0;i<ids.Length;i++){
                 int bit=1<<i;
                 bool uncertain=(tentativeSlots&bit)!=0;
+                bool usedFragment=false;
                 if(!uncertain && !String.IsNullOrEmpty(ids[i]))continue;
                 // Re-reading an exact stem cannot arbitrate the two spellings.
                 if(!String.IsNullOrEmpty(ids[i]) && markedTitles.ContainsKey(ids[i]))continue;
@@ -1095,8 +1168,12 @@ namespace Tide
                         int ry=(int)Math.Round(h*.016);
                         var tight=new Rectangle(left,centerY-ry,width,2*ry);
                         key=ReadRawKey(band,tight,zoom>1 ? zoom-1 : 2,elapsed);
-                        if(key==null || key.Length<2 || !titles.TryGetValue(key,out id))continue;
-                        if(!ConfirmTightTitle(key,zoom,scale=>ReadRawKey(band,tight,scale,elapsed)))continue;
+                        // Require every other slot to be an exact current-frame
+                        // read. Fragment recovery also needs a unique icon.
+                        bool allowFragment=canCheckIcons && String.IsNullOrEmpty(ids[i]) &&
+                            exactBatchSlots==(((1<<ids.Length)-1)^bit);
+                        key=ConfirmTightTitle(key,zoom,allowFragment,scale=>ReadRawKey(band,tight,scale,elapsed),out usedFragment);
+                        if(key==null || !titles.TryGetValue(key,out id))continue;
                     }
                     if(id=="" || IsPentakillId(id))continue;
                     if(!String.IsNullOrEmpty(ids[i])){
@@ -1109,7 +1186,7 @@ namespace Tide
                     }
                     // Exact independent readings use the same conflict check
                     // as ReadSeparately. A missing '!' still needs a unique icon.
-                    if(titles.ContainsKey(key+"!"))tentativeSlots|=bit;
+                    if(usedFragment || titles.ContainsKey(key+"!"))tentativeSlots|=bit;
                     else tentativeSlots&=~bit;
                 }catch(TimeoutException){break;}
                  catch(Exception){continue;}
@@ -1137,6 +1214,7 @@ namespace Tide
                 }
                 else {
                     if(!titleAliases.TryGetValue(key,out ids[i]))ids[i]=Approximate(key);
+                    else if(!canCheckIcons)ids[i]="";
                     // A tentative reading cannot displace a confirmed title.
                     if(kept!=null && (kept[i].Length>0 || Array.IndexOf(kept,ids[i])>=0))ids[i]="";
                     if(ids[i].Length>0)tentativeSlots |= 1 << i;
@@ -1203,13 +1281,14 @@ namespace Tide
                 if(remaining<=0)break;
                 try{
                     string id;
+                    bool alias;
                     string key=ReadKey(readText(tile,1,remaining)[0]);
-                    if(!titles.TryGetValue(key,out id) || id.Length==0)continue;
+                    if(!TryReadTitle(key,out id,out alias))continue;
                     if(near){
                         // An exact second reading must agree with the unique
                         // first guess. A conflicting icon can still veto it.
                         if(id!=ids[slot])ids[slot]="";
-                        else if(!titles.ContainsKey(key+"!"))tentativeSlots &= ~(1<<slot);
+                        else if(!alias && !titles.ContainsKey(key+"!"))tentativeSlots &= ~(1<<slot);
                         continue;
                     }
                     if(original.Contains(id))continue;
