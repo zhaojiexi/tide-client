@@ -25,7 +25,7 @@ if ($Build) {
     }
     Invoke-TideCheckScript 'scripts\build.ps1'
     # No interactive desktop, WebView2 session or Chinese OCR language pack required.
-    foreach ($test in 'best-cards','panel-equipment','held-icon-delta','held-slots','lobby-bench','recovery-history') {
+    foreach ($test in 'best-cards','offer-header','panel-equipment','held-icon-delta','held-slots','lobby-bench','recovery-history') {
         Invoke-TideCheckScript "tests\$test.ps1"
     }
     Write-Output 'Build and offline checks passed.'

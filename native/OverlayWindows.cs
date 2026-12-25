@@ -169,6 +169,13 @@ namespace Tide
             if (y+tile.Height>size.Height) y=r.Top-tile.Height-3;
             return new Point(Math.Max(0,Math.Min(size.Width-tile.Width,r.X+(r.Width-tile.Width)/2)),Math.Max(0,y));
         }
+        internal static Point AtOfferHeader(Point[] anchors,Size size,Size tile)
+        {
+            // Use the full row, including unread slots. Keep clear of the icon capture band at 20%.
+            int center=(anchors[0].X+anchors[anchors.Length-1].X)/2;
+            return new Point(Math.Max(0,Math.Min(size.Width-tile.Width,center-tile.Width/2)),
+                Math.Max(0,(int)(size.Height*.18)-tile.Height));
+        }
         internal static Point AtCard(Point anchor,Size size,Size tile)
         {
             return new Point(Math.Max(0,Math.Min(size.Width-tile.Width,anchor.X-tile.Width/2)),Math.Max(0,anchor.Y-tile.Height));
@@ -465,7 +472,9 @@ namespace Tide
                 var anchors=CardReader.Anchors(size,3);
                 var best=art.Data.BestCards(hero,cards,opt.stage);
                 int width=(int)(h*.285f);
-                Label(g,"海克斯选择",0,h*.056f,w,37,23,White,true,1);
+                if(cards.Length>0)
+                    using(var header=art.OfferHeader(hero,opt.manual,s))
+                        g.DrawImageUnscaled(header,LabelLayout.AtOfferHeader(anchors,size,header.Size));
                 for(int i=0;i<cards.Length;i++){
                     string id=cards[i];
                     int cx=anchors[i].X;
@@ -483,7 +492,7 @@ namespace Tide
                             g.DrawImageUnscaled(hint,LabelLayout.AtDestiny(anchors[i],size,hint.Size));
                 }
                 float footer=cards.Contains(OverlayData.Destiny)?h*.88f:h*.76f;
-                Label(g,art.Data.Hero(hero)["name"]+"  ·  "+(opt.stage==0?"综合胜率":"第 "+opt.stage+" 轮"),0,footer,w,34,18,White,true,1);
+                Label(g,"总榜按当前英雄的全部品质符文胜率排序",0,footer,w,34,16,White,true,1);
                 Label(g,"可在主窗口选择三张候选符文，再回来查看标注效果",0,footer+33,w,22,13,Gray,false,1);
             }
             string message=feedback.Enabled?(mode==0?"已确认英雄":"预览 · "+cards.Length+" 张卡牌"):null;

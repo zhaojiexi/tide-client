@@ -13,7 +13,9 @@ $instance=[Reflection.BindingFlags]'Instance,NonPublic,Public'
 $app.GetType('Tide.Program').GetField('SiteDirectory','Static,NonPublic,Public').SetValue($null,$root)
 $type=$app.GetType('Tide.OverlayData')
 $best=$type.GetMethod('BestCards',$instance)
+$cardRank=$type.GetMethod('CardRank',$instance)
 if (!$best) { throw 'Missing OverlayData.BestCards. Rebuild the client before running this test.' }
+if (!$cardRank) { throw 'Missing OverlayData.CardRank. Rebuild the client before running this test.' }
 $stats=$type.GetConstructors($instance)[0].Invoke(@([string](Join-Path $root 'data\stats.json')))
 $heroes=$type.GetField('Heroes',$instance).GetValue($stats)
 
@@ -67,12 +69,45 @@ $fixture=[Web.Script.Serialization.JavaScriptSerializer]::new().DeserializeObjec
     },
     "pairs":[[1243,2141,0.98,5000]]
   },
+  "mixed":{"augments":{
+    "3131":[[0.60,200],[0.99,200]],
+    "1004":[[0.60,800]], "900":[[0.60,800]], "1077":[[0.61,199]],
+    "1053":[null,[0.98,1000]]
+  }},
   "skills":{"999999":{"3170":[0.52004,9000],"3171":[0.52016,1600],"3172":[0.52024,30,true]}}
 }
 '@)
 $hero='999999'
 $heroes[$hero]=$fixture['hero']
+$heroes['999998']=$fixture['mixed']
 $type.GetField('pentakill',$instance).SetValue($stats,$fixture['skills'])
+
+# Board rank is independent of offered slots, selected round and the display
+# rounding used for crowns. Check the denominator even for unranked entries.
+function Assert-CardRank([string]$champion,[string]$id,[int]$minimum,[int]$expected,[int]$total) {
+    $arguments=[object[]]@($champion,$id,$minimum,0)
+    $actual=$cardRank.Invoke($stats,$arguments)
+    if ($actual -ne $expected -or $arguments[3] -ne $total) {
+        throw "FAIL hero=$champion id=$id minimum=$minimum expected $expected/$total got $actual/$($arguments[3])"
+    }
+}
+Assert-CardRank 'unknown' '3131' 200 0 0
+Assert-CardRank $hero '1053' 0 2 5
+Assert-CardRank $hero '1349' 0 3 5
+Assert-CardRank $hero '1050' 0 5 5
+Assert-CardRank $hero '3173' 0 0 5
+Assert-CardRank $hero '1053' 200 0 1
+Assert-CardRank $hero '1349' 200 1 1
+Assert-CardRank '999998' '900' 200 1 3
+Assert-CardRank '999998' '1004' 200 2 3
+Assert-CardRank '999998' '3131' 200 3 3
+Assert-CardRank '999998' '1077' 200 0 3
+Assert-CardRank '999998' '1053' 200 0 3
+Assert-CardRank '999998' 'unknown' 200 0 3
+Assert-CardRank '999998' '1077' 0 1 4
+Assert-CardRank '999998' '3131' 1000 0 0
+Assert-CardRank $hero '1349' 0 3 5
+Write-Output 'PASS all-rarity ranks, raw rates, sample filters, ties and hero changes'
 
 Assert-BestCards $hero @() 0 '' 'empty offer'
 Assert-BestCards $hero @('','','') 0 '000' 'empty slots'

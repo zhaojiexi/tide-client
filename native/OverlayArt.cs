@@ -14,9 +14,10 @@ namespace Tide
 {
     internal sealed class OverlayOptions
     {
-        public OverlayOptions() { clickToExpand=true; }
+        public OverlayOptions() { clickToExpand=true; minimum=200; }
         public string hero { get; set; }
         public int stage { get; set; }
+        public int minimum { get; set; }
         public string[] candidates { get; set; }
         public bool enabled { get; set; }
         public bool bench { get; set; }
@@ -41,6 +42,9 @@ namespace Tide
         internal const string Destiny = "3081";
         private static readonly object[][] EmptyItems = new object[0][];
         private readonly Dictionary<string,object[][]> firstItems=new Dictionary<string,object[][]>();
+        private readonly Dictionary<string,int> cardRanks=new Dictionary<string,int>();
+        private string rankedHero;
+        private int rankedMinimum;
         private readonly Map pentakill;
         internal readonly Map Heroes, Augments, Items;
         internal readonly string Day, Patch, SupplementDay;
@@ -208,6 +212,34 @@ namespace Tide
             if (round > 0 && round < all.Length && HasRate(all[round] as object[])) return (object[])all[round];
             fallback = round > 0;
             return all.Length>0 && HasRate(all[0] as object[]) ? (object[])all[0] : null;
+        }
+        // Match the all-rarities win-rate list in the main window. It uses
+        // unrounded, all-round rates and never depends on the current offer.
+        internal int CardRank(string hero,string id,int minimum,out int total)
+        {
+            total=0;
+            var h=Hero(hero);
+            if(h==null)return 0;
+            // Cache only the last board per immutable statistics snapshot.
+            lock(cardRanks){
+                if(rankedHero!=hero || rankedMinimum!=minimum){
+                    var board=((Map)h["augments"]).Keys.Where(key=>!CardReader.IsPentakillId(key))
+                        .Select(key=>{
+                            bool fallback;
+                            return new { key, row=Card(hero,key,0,out fallback) };
+                        })
+                        .Where(x=>x.row!=null && Count(x.row[1])>=minimum)
+                        .OrderByDescending(x=>Rate(x.row[0])).ThenByDescending(x=>Count(x.row[1]))
+                        .ThenBy(x=>long.Parse(x.key,CultureInfo.InvariantCulture));
+                    cardRanks.Clear();
+                    foreach(var entry in board)cardRanks.Add(entry.key,cardRanks.Count+1);
+                    rankedHero=hero;
+                    rankedMinimum=minimum;
+                }
+                total=cardRanks.Count;
+                int rank;
+                return id!=null && cardRanks.TryGetValue(id,out rank)?rank:0;
+            }
         }
         // Rank the main numbers the player can see, not a pair, item, or a
         // hidden decimal. A reroll may temporarily leave just one readable card.
@@ -421,6 +453,52 @@ namespace Tide
                 }
             });
         }
+        private void HeroPortrait(Graphics g,string hero,int x,int y,int size,bool manual)
+        {
+            var saved=g.Save();
+            g.TranslateTransform(x,y);
+            g.ScaleTransform(size/48f,size/48f);
+            Icon(g,"heroes",hero,0,0,48,true);
+            if(manual){
+                using(var pen=new Pen(Gold,1.5f)){
+                    g.DrawEllipse(pen,-1,-1,50,50);
+                    Box(g,31,30,19,19,9,Color.FromArgb(38,32,24),Gold);
+                    g.DrawArc(pen,37.5f,34,6,7,180,180);
+                    Box(g,36,37.5f,9,7,1.5f,Gold,Color.Transparent);
+                }
+            }
+            g.Restore(saved);
+        }
+        internal Bitmap OfferHeader(string hero,bool manual,float scale)
+        {
+            var h=Data.Hero(hero);
+            string name=h==null ? null : h["name"].ToString();
+            const int width=396, height=44;
+            return Tile(width,height,scale,g=>{
+                int nameWidth=0;
+                if(name!=null)
+                    using(var font=new Font("Microsoft YaHei UI",16,FontStyle.Bold,GraphicsUnit.Pixel))
+                        nameWidth=Math.Min(200,(int)Math.Ceiling(g.MeasureString(name,font).Width)+6);
+                int pill=name==null ? 152 : 132+nameWidth;
+                int x=(width-pill)/2;
+                var line=Color.FromArgb(160,112,184,188);
+                using(var left=new LinearGradientBrush(new Point(0,0),new Point(x-10,0),Color.Transparent,line))
+                using(var right=new LinearGradientBrush(new Point(width,0),new Point(width-x+10,0),Color.Transparent,line)){
+                    g.FillRectangle(left,0,22,x-10,1);
+                    g.FillRectangle(right,width-x+10,22,x-10,1);
+                }
+                Box(g,x,1,pill,42,21,Color.FromArgb(245,9,21,31),Color.FromArgb(94,146,151));
+                if(h==null){
+                    Text(g,"正在识别英雄",x,1,pill,42,15,Gray,true,1);
+                    return;
+                }
+                HeroPortrait(g,hero,x+6,6,32,manual);
+                if(!manual)using(var edge=new Pen(Mint,1))g.DrawEllipse(edge,x+5.5f,5.5f,33,33);
+                Text(g,name,x+46,1,nameWidth,42,16,White,true,1);
+                using(var edge=new Pen(line))g.DrawLine(edge,x+nameWidth+53,15,x+nameWidth+53,29);
+                Text(g,"选牌胜率",x+nameWidth+59,1,66,42,13,Gray,false,1);
+            });
+        }
         // Keep the winning label inside the normal badge bounds so a new
         // winner never shifts the labels or covers more of the game icon.
         private static void LeadingRate(Graphics g,int height,string pct,string games,bool skill)
@@ -458,15 +536,39 @@ namespace Tide
             return Tile(190,height,scale,g=>{
                 if(!best || row==null)Box(g,1,1,188,height-2,8,Color.FromArgb(240,10,19,29),Color.FromArgb(123,181,183));
                 if(row==null) { Text(g,"暂无统计",4,0,182,height,15,Gray,true,1);return; }
-                string stage=opt.stage==0||fallback?"综合":"第 "+opt.stage+" 轮";
+                string caption;
+                if(opt.stage==0 || fallback){
+                    int total;
+                    int rank=Data.CardRank(hero,id,opt.minimum,out total);
+                    caption=rank>0 ? "总榜 "+rank+"/"+total : "小样本";
+                } else caption="第 "+opt.stage+" 轮";
                 string n=OverlayData.Short(row[1])+" 场";
                 if(best)LeadingRate(g,height,OverlayData.Pct(row[0]),n,false);
                 else {
                     Text(g,OverlayData.Pct(row[0]),8,1,94,29,20,Mint,true,1);
                     Text(g,n,98,4,85,24,12,White,false,1);
                 }
-                Text(g,stage+"  ·  "+Data.Aug(id),6,best?28:26,178,21,12,best?White:Gray,false,1);
+                CardCaption(g,caption,Data.Aug(id),best);
             });
+        }
+        private static void CardCaption(Graphics g,string caption,string name,bool best)
+        {
+            // Preserve the rank even when both it and the pool have three digits.
+            float size=name.Length>=8 ? 11 : 12;
+            using(var font=new Font("Microsoft YaHei UI",size,FontStyle.Regular,GraphicsUnit.Pixel))
+            using(var rankInk=new SolidBrush(Gold))
+            using(var nameInk=new SolidBrush(best?White:Gray))
+            using(var format=StringFormat.GenericTypographic){
+                format.FormatFlags|=StringFormatFlags.NoWrap;
+                format.LineAlignment=StringAlignment.Center;
+                format.Trimming=StringTrimming.EllipsisCharacter;
+                string suffix="  ·  "+name;
+                float prefix=g.MeasureString(caption,font,190,format).Width;
+                float rest=g.MeasureString(suffix,font,300,format).Width;
+                float x=Math.Max(5,(190-prefix-rest)*.5f),y=best?28:26;
+                g.DrawString(caption,font,rankInk,new RectangleF(x,y,prefix+2,21),format);
+                g.DrawString(suffix,font,nameInk,new RectangleF(x+prefix,y,185-x-prefix,21),format);
+            }
         }
         internal Bitmap PentakillBadge(string hero,string id,float scale,bool best=false)
         {
@@ -558,15 +660,7 @@ namespace Tide
             return Tile(Width,height,scale,g=>{
                 int alpha=opt.opacity==0?146:opt.opacity==2?255:221;
                 Box(g,1,1,Width-2,height-2,12,Color.FromArgb(alpha,16,19,27),Color.FromArgb(160,119,136,160));
-                Icon(g,"heroes",hero,15,14,48,true);
-                if(opt.manual) {
-                    using(var pen=new Pen(Gold,1.5f)){
-                        g.DrawEllipse(pen,14,13,50,50);
-                        Box(g,46,44,19,19,9,Color.FromArgb(38,32,24),Gold);
-                        g.DrawArc(pen,52.5f,48,6,7,180,180);
-                        Box(g,51,51.5f,9,7,1.5f,Gold,Color.Transparent);
-                    }
-                }
+                HeroPortrait(g,hero,15,14,48,opt.manual);
                 Text(g,h["name"].ToString(),72,10,145,26,17,Gold,true);
                 Text(g,h["tier"]+"  ·  第 "+h["rank"]+"/"+Data.Heroes.Count,215,10,131,26,13,Gold,true,2);
                 Text(g,h["title"]+"  ·  出场 "+OverlayData.Pct(h["pick"]),72,34,198,23,12,Gray);

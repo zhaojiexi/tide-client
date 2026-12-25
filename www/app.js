@@ -531,7 +531,7 @@ function sendOverlay() {
   if (!data || !bridge) return;
   bridge.postMessage('overlay:'+JSON.stringify({
     hero:state.hero, candidates:state.candidates,
-    ...overlay, stage:0, sessionRevision, gameRevision
+    ...overlay, stage:0, minimum:state.minimum, sessionRevision, gameRevision
   }));
 }
 function displayOverlayStatus() {
@@ -756,7 +756,7 @@ document.addEventListener('click', event=>{
       break;
     case 'filter':
       openModal('最低样本场次',`<div class="detail">${segment('threshold',[['0','不限'],['200','200 场'],['1000','1,000 场'],['5000','5,000 场']],state.minimum)}
-      <p>符文排行隐藏低于此场次的记录，搜索时仍可查看。成装按胜率排序时，小样本装备排在最后。</p></div>`);
+        <p>低于此场次的符文不计入总榜，搜索时仍可查看，选牌时显示「小样本」。成装按胜率排序时，小样本装备排在最后。</p></div>`);
       return;
     case 'threshold': state.minimum=Number(v);localStorage.setItem('minimum',v);keep=false;break;
     case 'pick':
